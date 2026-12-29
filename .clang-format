@@ -1,0 +1,163 @@
+Language: Cpp
+Standard: Latest
+
+BasedOnStyle: LLVM
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+ColumnLimit: 120
+LineEnding: LF
+InsertNewlineAtEOF: true
+
+MaxEmptyLinesToKeep: 1
+KeepEmptyLines:
+  AtEndOfFile: false
+  AtStartOfBlock: false
+  AtStartOfFile: false
+SeparateDefinitionBlocks: Always
+EmptyLineBeforeAccessModifier: LogicalBlock
+EmptyLineAfterAccessModifier: Never
+
+NamespaceIndentation: All
+FixNamespaceComments: true
+CompactNamespaces: false
+ShortNamespaceLines: 0
+
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: false
+  AfterClass: false
+  AfterControlStatement: Never
+  AfterEnum: false
+  AfterFunction: false
+  AfterNamespace: false
+  AfterStruct: false
+  AfterUnion: false
+  AfterExternBlock: false
+  BeforeCatch: true
+  BeforeElse: true
+  BeforeLambdaBody: false
+  BeforeWhile: false
+  IndentBraces: false
+  SplitEmptyFunction: false
+  SplitEmptyRecord: false
+  SplitEmptyNamespace: false
+InsertBraces: false
+RemoveSemicolon: true
+
+AccessModifierOffset: -4
+IndentAccessModifiers: false
+BreakInheritanceList: BeforeColon
+SpaceBeforeInheritanceColon: true
+BreakConstructorInitializers: BeforeColon
+PackConstructorInitializers: CurrentLine
+ConstructorInitializerIndentWidth: 4
+SpaceBeforeCtorInitializerColon: true
+
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortBlocksOnASingleLine: Never
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: true
+IndentCaseLabels: true
+AllowShortCaseExpressionOnASingleLine: true
+AllowShortLambdasOnASingleLine: All
+AllowShortEnumsOnASingleLine: false
+AllowShortNamespacesOnASingleLine: false
+BreakAfterReturnType: None
+BreakAfterAttributes: Never
+PenaltyReturnTypeOnItsOwnLine: 1000
+LambdaBodyIndentation: Signature
+
+AlignAfterOpenBracket: true
+BreakAfterOpenBracketFunction: true
+BinPackArguments: true
+BinPackParameters: OnePerLine
+AllowAllArgumentsOnNextLine: true
+AllowAllParametersOfDeclarationOnNextLine: true
+PenaltyBreakBeforeFirstCallParameter: 100
+
+BreakBeforeBinaryOperators: NonAssignment
+BreakBinaryOperations: RespectPrecedence
+AlignOperands: AlignAfterOperator
+BreakBeforeTernaryOperators: true
+PenaltyBreakAssignment: 50
+
+BreakTemplateDeclarations: Yes
+BreakBeforeConceptDeclarations: Always
+RequiresClausePosition: OwnLine
+
+SpaceBeforeParens: ControlStatements
+SpaceBeforeAssignmentOperators: true
+SpaceBeforeSquareBrackets: false
+SpaceAroundPointerQualifiers: Default
+SpacesInParens: Custom
+SpacesInParensOptions:
+  InConditionalStatements: true
+  InCStyleCasts: true
+  InEmptyParentheses: true
+  Other: true
+SpacesInSquareBrackets: true
+SpacesInAngles: Always
+SpaceAfterCStyleCast: true
+SpaceInEmptyBlock: false
+SpacesInLineCommentPrefix:
+  Minimum: 1
+  Maximum: -1
+DerivePointerAlignment: false
+PointerAlignment: Left
+ReferenceAlignment: Left
+
+Cpp11BracedListStyle: true
+SpaceBeforeCpp11BracedList: false
+
+AlignConsecutiveAssignments: Consecutive
+AlignConsecutiveDeclarations: Consecutive
+AlignConsecutiveMacros: Consecutive
+AlignConsecutiveBitFields: Consecutive
+AlignConsecutiveShortCaseStatements:
+  Enabled: true
+  AcrossEmptyLines: false
+  AcrossComments: false
+  AlignCaseColons: false
+AlignTrailingComments:
+  Kind: Always
+  OverEmptyLines: 0
+AlignEscapedNewlines: Left
+
+IntegerLiteralSeparator:
+  Decimal: 3
+  DecimalMinDigitsInsert: 5
+  DecimalMaxDigitsRemove: 4
+  Hex: 4
+  HexMinDigitsInsert: 8
+  HexMaxDigitsRemove: 7
+  Binary: 4
+  BinaryMinDigitsInsert: 9
+  BinaryMaxDigitsRemove: 8
+NumericLiteralCase:
+  Prefix: Lower
+  HexDigit: Upper
+  Suffix: Upper
+  ExponentLetter: Lower
+
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^<(unicorn|Zydis|Zycore)/.*>$'
+    Priority: 2
+  - Regex: '^<.*>$'
+    Priority: 1
+  - Regex: '^".*"$'
+    Priority: 3
+SortUsingDeclarations: LexicographicNumeric
+
+ReflowComments: IndentOnly
+CommentPragmas: '^ IWYU pragma:'
+
+PenaltyBreakComment: 300
+PenaltyBreakString: 1000
+PenaltyExcessCharacter: 1000000
+
+QualifierAlignment: Leave

@@ -1,0 +1,33 @@
+name: Bug
+description: A crash, a program that behaves differently, or a function that stays virtual
+body:
+  - type: dropdown
+    attributes:
+      label: What happens
+      options:
+        - The new program crashes or behaves differently
+        - A function stays virtual
+        - devmp itself crashes or never ends
+        - No virtualized function is found
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Function
+      description: Its rva, if you know which one it is
+      placeholder: "0x1010"
+  - type: input
+    attributes:
+      label: VMProtect
+      description: Version and settings, if you know them
+      placeholder: 3.8.1, Ultra
+  - type: textarea
+    attributes:
+      label: Log
+      description: Drop the .log file here
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: File
+      description: The protected file, or a small program with the same problem. Only what you may share.
