@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,6 +21,9 @@ namespace devmp::devirt::vmprotect {
 
     /// @brief whether a call comes back to @p at: the protector's code, or the place behind a call in the program's own
     [[nodiscard]] bool is_return_address( const emulation::c_program& image, binary::c_address at );
+
+    /// @brief why the new code cannot call the imported function @p name as the protected one does. empty if it can
+    [[nodiscard]] std::string why_not_called( std::string_view name );
 
     /// @brief finds the functions of the program that the VM calls the way any caller would. the new code can call them
     ///        too, without knowing what they do. all methods are safe to call from several threads
@@ -71,6 +75,14 @@ namespace devmp::devirt::vmprotect {
         ///        there is no argument
         [[nodiscard]] arch::c_register_set unread_by( binary::c_address at );
 
+        /// @brief the xmm registers of arguments that its own code reads before writing them. it may take others that
+        ///        this does not show
+        [[nodiscard]] arch::c_register_set xmms_read_by( binary::c_address at );
+
+        /// @brief whether a caller of it uses the upper half of xmm0 behind the call. a number that is returned has
+        ///        nothing there
+        [[nodiscard]] bool gives_vector( binary::c_address at );
+
     private:
         // everything from here to the members expects m_mutex to be held
 
@@ -110,6 +122,7 @@ namespace devmp::devirt::vmprotect {
 
         const emulation::c_program& m_image;
         const emulation::c_program* m_before{ };
+        c_called_names              m_names;
         ranges_t                    m_code{ };
 
         std::mutex                         m_mutex{ };
@@ -120,6 +133,7 @@ namespace devmp::devirt::vmprotect {
         std::map< binary::c_rva, arch::c_register_set >         m_kept{ };
         std::map< binary::c_rva, arch::c_register_set >         m_second{ };
         std::map< binary::c_rva, arch::c_register_set >         m_unread{ };
+        std::map< binary::c_rva, arch::c_register_set >         m_xmms_read{ };
         std::map< binary::c_rva, bool >                         m_go_back{ };
     };
 

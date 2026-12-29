@@ -5,6 +5,7 @@
 #include <optional>
 #include <random>
 #include <ranges>
+#include <set>
 #include <thread>
 #include <utility>
 
@@ -47,17 +48,42 @@ namespace devmp::devirt {
             return { };
         }
 
+        /// @brief where the calls return to that @p functions make themselves in their known runs
+        [[nodiscard]] std::set< binary::c_address > behind_own_calls( const std::span< const compared_t > functions ) {
+            std::set< binary::c_address > out{ };
+
+            for ( const auto& f : functions )
+                for ( const auto& run : f.m_runs )
+                    for ( const auto& call : run.m_seen.m_calls )
+                        if ( call.m_open.empty( ) )
+                            out.insert( call.m_returns_to );
+
+            return out;
+        }
+
+        /// @brief forgets what functions called inside the VM pass on in calls that return to one of @p places
+        void forget_passed_inside( judge::seen_run_t& run, const std::set< binary::c_address >& places ) {
+            for ( auto& call : run.m_calls )
+                if ( !call.m_open.empty( ) && places.contains( call.m_returns_to ) )
+                    for ( auto* const values : { &call.m_arguments, &call.m_xmms } )
+                        for ( auto& value : *values )
+                            value.m_known = 0;
+        }
+
         /// @brief repeats known runs of protected functions in the rebuilt program
         class c_runs_in_file {
         public:
+            /// @param functions all that have new code there
             /// @param moved see rebuilt_t::m_filters
             c_runs_in_file(
                 const emulation::c_program&             image,
                 const emulation::c_program&             after,
+                const std::span< const compared_t >     functions,
                 const decltype( rebuilt_t::m_filters )& moved,
                 emulation::c_emulator_pool&             emulators )
                 : m_image{ image },
                   m_after{ after },
+                  m_functions{ functions },
                   m_moved{ moved },
                   m_emulators{ emulators } {}
 
@@ -90,7 +116,13 @@ namespace devmp::devirt {
                 if ( judge::difference_in_calls( m_image, m_after, on, rva, runs ).empty( ) )
                     return { };
 
-                // functions called inside the VM have new code too, and leave other values in their frames
+                // a function called inside the VM may have new code too, which leaves other values in its frame. what
+                // it passes on is compared in its own runs
+                const auto places{ behind_own_calls( m_functions ) };
+
+                for ( auto& run : runs )
+                    forget_passed_inside( run.m_seen, places );
+
                 emulation::c_emulator explorer{ m_image };
 
                 return judge::difference_in_what_is_read( m_image, explorer, m_after, on, rva, runs );
@@ -98,6 +130,7 @@ namespace devmp::devirt {
 
             const emulation::c_program&                 m_image;
             const emulation::c_program&                 m_after;
+            std::span< const compared_t >               m_functions{ };
             const decltype( rebuilt_t::m_filters )&     m_moved;
             emulation::c_emulator_pool&                 m_emulators;
             std::optional< emulation::c_emulator_pool > m_recorders{ };
@@ -173,7 +206,7 @@ namespace devmp::devirt {
         // the calls run in parallel, but the difference reported for a function is always the first one in the list
         emulation::c_emulator_pool emulators{ after, std::max( std::thread::hardware_concurrency( ), 1U ),
                                               emulation::e_call_mode::elsewhere };
-        c_runs_in_file             runs{ image, after, filters, emulators };
+        c_runs_in_file             runs{ image, after, functions, filters, emulators };
 
         for ( const auto& f : functions )
             if ( const auto d{ runs.difference( f ) }; !d.empty( ) )

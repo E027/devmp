@@ -250,7 +250,7 @@ namespace devmp::devirt::replay {
 
     void c_effects::forget_stack(
         const binary::c_address begin, const binary::c_address end, arch::x64::c_memory& cells ) {
-        const auto gone{ [ & ]( const binary::c_address at ) { return at >= begin && at < end; } };
+        const auto gone{ [ begin, end ]( const binary::c_address at ) { return at >= begin && at < end; } };
 
         cells.forget( begin, end );
 
@@ -503,8 +503,9 @@ namespace devmp::devirt::replay {
         const auto& made{ m_calls[ m_made_calls ] };
         const auto  frame{ made.m_rsp + k_word };
 
-        if ( made.m_import != nullptr && arch::is_vectorcall( made.m_import->m_name ) )
-            m_error = std::format( "it calls {}, which takes whole vectors", made.m_import->m_name );
+        if ( made.m_import != nullptr )
+            if ( auto why{ vmprotect::why_not_called( made.m_import->m_name ) }; !why.empty( ) )
+                m_error = std::move( why );
 
         for ( std::size_t k{ }; k < made.m_arguments.size( ); ++k ) {
             const auto in_register{ k < arch::c_calling_convention::k_registers };
@@ -521,11 +522,6 @@ namespace devmp::devirt::replay {
                 value = stack_argument( k, path_before, cells, bind );
             else if ( const auto r{ arch::k_win64.register_of( k ) }; !made.m_unread.has_gpr( r ) )
                 value = registers[ r ];
-
-            // this address is the home of the callee's arguments. only setjmp gets it, and it would return into this
-            // very frame, which the new code does not have
-            if ( in_register && value != symbolic::k_none && made.m_arguments[ k ] == frame.value( ) )
-                m_error = "it gives the address of its whole frame away, as setjmp takes it";
 
             if ( value != symbolic::k_none && is_frame_address( made.m_arguments[ k ] ) ) {
                 m_given = true;

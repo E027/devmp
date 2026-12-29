@@ -12,8 +12,10 @@ devmp_test( code )
 devmp_test( cxx_function )
 devmp_test( excepting )
 devmp_test( exceptions )
+devmp_test( explore )
 devmp_test( expr )
 devmp_test( expr_rules )
+devmp_test( failure )
 devmp_test( instruction )
 devmp_test( judge )
 devmp_test( llvm )
@@ -21,6 +23,7 @@ devmp_test( machine )
 devmp_test( pe )
 devmp_test( program )
 devmp_test( scope_table )
+devmp_test( vector_results )
 devmp_test( vm_entry )
 devmp_test( x64 )
 devmp_test( x64_execute )
@@ -30,7 +33,7 @@ set( expr ${CMAKE_SOURCE_DIR}/src/symbolic/expr )
 add_executable( expr_random_check expr_random_check.cpp
     ${expr}/compiled.cpp ${expr}/evaluate.cpp ${expr}/expr.cpp ${expr}/fold.cpp ${expr}/known_bits.cpp
     ${expr}/print.cpp ${expr}/simplify.cpp
-    ${CMAKE_SOURCE_DIR}/src/symbolic/solver/needed_bits.cpp
+    ${CMAKE_SOURCE_DIR}/src/symbolic/solver/needed_bits.cpp ${CMAKE_SOURCE_DIR}/src/symbolic/solver/table_values.cpp
     ${CMAKE_SOURCE_DIR}/src/diagnostics/profile.cpp )
 target_compile_features( expr_random_check PRIVATE cxx_std_23 )
 target_include_directories( expr_random_check PRIVATE ${CMAKE_SOURCE_DIR}/src )

@@ -48,8 +48,8 @@ namespace devmp::arch::x64 {
         void store_byte( binary::c_address address, byte_cell_t cell ) { m_cells[ address ] = cell; }
 
         /// @brief drops what was stored in [ begin, end )
-        void forget( binary::c_address begin, binary::c_address end ) {
-            m_cells.erase( m_cells.lower_bound( begin ), m_cells.lower_bound( end ) );
+        void forget( const binary::c_address begin, const binary::c_address end ) {
+            forget( begin, end, []( binary::c_address ) { return false; } );
         }
 
         /// @brief the same, except for the bytes @p keeps is true for

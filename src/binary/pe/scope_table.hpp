@@ -48,6 +48,9 @@ namespace devmp::binary::pe {
 
         [[nodiscard]] std::vector< handling_t > handling( ) const;
 
+        /// @brief every place in code that it names: its blocks, their filters, and where the function goes on
+        [[nodiscard]] std::vector< c_rva > places_in_code( ) const;
+
         /// @brief whether a catching block begins between @p begin and @p end, or goes on there
         [[nodiscard]] bool catches_in( c_rva begin, c_rva end ) const;
 

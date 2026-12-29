@@ -44,8 +44,7 @@ namespace devmp::devirt::vmprotect {
                          ? e_use::unclear
                          : e_use::read;
 
-            // the decoder does not know what a system call reads, for example
-            if ( i.m_mnemonic == e_mnemonic::other && i.m_vector == e_vector_op::none )
+            if ( !i.is_known( ) )
                 return e_use::unclear;
 
             return is_written ? e_use::written : e_use::none;
@@ -219,7 +218,7 @@ namespace devmp::devirt::vmprotect {
             if ( !i )
                 continue;
 
-            const auto is_store{ i->m_mnemonic == e_mnemonic::mov
+            const auto is_store{ ( i->m_mnemonic == e_mnemonic::mov || i->m_vector != e_vector_op::none )
                                  && i->m_operands[ 0 ].m_kind == e_operand_kind::memory
                                  && i->m_operands[ 1 ].m_kind == e_operand_kind::reg };
             const auto use{ use_of( *i, reg ) };
@@ -271,21 +270,37 @@ namespace devmp::devirt::vmprotect {
         return out;
     }
 
-    bool c_callers::second_taken( const binary::c_rva rva ) const {
-        c_walk walk{ rva };
+    std::vector< binary::c_rva > c_callers::places_behind( const binary::c_rva rva ) const {
+        c_walk                       walk{ rva };
+        std::vector< binary::c_rva > out{ };
 
         while ( const auto function{ walk.next( ) } ) {
-            if ( std::ranges::any_of( branches_to( true, *function ), [ this ]( const binary::c_rva at ) {
-                     return reads( at + k_branch_size, k_second );
-                 } ) )
-                return true;
+            for ( const auto call : branches_to( true, *function ) )
+                out.push_back( call + k_branch_size );
 
             // a function that ends in a jump to this one returns what this one does
             for ( const auto jump : branches_to( false, *function ) )
                 walk.add( m_image.function_begin( jump ).value_or( jump ) );
         }
 
-        return false;
+        return out;
+    }
+
+    bool c_callers::is_read_behind( const binary::c_rva rva, const arch::c_register_set reg ) const {
+        return std::ranges::any_of( places_behind( rva ), [ & ]( const binary::c_rva place ) {
+            return reads( place, reg );
+        } );
+    }
+
+    std::optional< std::size_t > c_callers::other_xmm_result(
+        const binary::c_rva rva, const arch::c_register_set kept ) const {
+        constexpr std::size_t k_most{ 4 }; ///< registers with a result
+
+        for ( std::size_t r{ 1 }; r < k_most; ++r )
+            if ( !kept.has_xmm( r ) && is_read_behind( rva, arch::c_register_set::xmm( r ) ) )
+                return r;
+
+        return std::nullopt;
     }
 
 } // namespace devmp::devirt::vmprotect

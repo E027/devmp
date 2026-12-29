@@ -5,12 +5,12 @@
 #include <expected>
 #include <memory>
 #include <span>
-#include <string>
 #include <vector>
 
 #include "binary/address.hpp"
 #include "devirt/model/effects.hpp"
 #include "devirt/recovery/paths/call_inputs.hpp"
+#include "devirt/recovery/refusal.hpp"
 #include "diagnostics/journal.hpp"
 #include "emulation/emulator.hpp"
 #include "emulation/program.hpp"
@@ -32,7 +32,7 @@ namespace devmp::devirt::recovery {
     };
 
     /// @brief every path through the function at @p rva, or why they cannot all be found
-    [[nodiscard]] std::expected< std::unique_ptr< calling_function_t >, std::string > explore_calls(
+    [[nodiscard]] std::expected< std::unique_ptr< calling_function_t >, refusal_t > explore_calls(
         const emulation::c_program& image,
         emulation::c_emulator&      emulator,
         binary::c_rva               rva,

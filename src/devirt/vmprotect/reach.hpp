@@ -16,7 +16,7 @@ namespace devmp::devirt::vmprotect {
     };
 
     /// @brief what the program's own code may get to, starting where the program is entered: the entry point, exports,
-    ///        listed functions, addresses in its data and @p more
+    ///        listed functions with what exceptions run for them, addresses in its data and @p more
     /// @param vm the section of the VM
     /// @param replaced places that lead nowhere now, sorted
     /// @note instructions are followed both ways of a branch and past calls. a jump to an unknown value may go to

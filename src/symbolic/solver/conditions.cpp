@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <format>
+#include <memory>
 #include <ranges>
 #include <set>
 #include <string>
@@ -45,7 +46,12 @@ namespace devmp::symbolic::solver {
         /// @brief @p c as one comparison, or a constant, of @p symbols and @p values. each of the values counts as an
         ///        input that may be anything
         [[nodiscard]] std::optional< id_t > comparison_over(
-            c_arena& arena, symbols_t symbols, const std::vector< id_t >& values, const id_t c, std::uint64_t& work ) {
+            c_arena&                                 arena,
+            symbols_t                                symbols,
+            const std::vector< id_t >&               values,
+            const id_t                               c,
+            std::uint64_t&                           work,
+            const std::shared_ptr< c_table_values >& table_values = nullptr ) {
             std::unordered_map< id_t, id_t >        input_of{ };
             std::unordered_map< std::string, id_t > value_of{ };
 
@@ -59,7 +65,7 @@ namespace devmp::symbolic::solver {
             }
 
             const auto    over_inputs{ arena.substitute( c, { }, input_of ) };
-            c_bit_blaster blaster{ arena, std::move( symbols ), k_max_nodes };
+            c_bit_blaster blaster{ arena, std::move( symbols ), k_max_nodes, table_values };
             const auto    out{ comparison_or_constant( arena, blaster, over_inputs, k_max_named ) };
 
             work += blaster.bdd( ).operations( );
@@ -161,11 +167,16 @@ namespace devmp::symbolic::solver {
         return arena.select( c, arena.extract( a, 1 ), arena.extract( b, 1 ) );
     }
 
-    id_t readable_condition( c_arena& arena, const symbols_t& symbols, const id_t c, std::uint64_t& work ) {
+    id_t readable_condition(
+        c_arena&                                 arena,
+        const symbols_t&                         symbols,
+        const id_t                               c,
+        std::uint64_t&                           work,
+        const std::shared_ptr< c_table_values >& table_values ) {
         constexpr std::size_t k_max_values{ 4 };
 
         const auto simple{ [ & ]( const id_t x ) {
-            c_bit_blaster blaster{ arena, symbols, k_max_nodes };
+            c_bit_blaster blaster{ arena, symbols, k_max_nodes, table_values };
             const auto    out{ simple_condition( arena, blaster, x ) };
 
             work += blaster.bdd( ).operations( );
@@ -183,7 +194,7 @@ namespace devmp::symbolic::solver {
                 return *out;
 
         for ( const auto x : bottlenecks( arena, needed ) | std::views::reverse | std::views::take( k_max_values ) )
-            if ( const auto out{ comparison_over( arena, { }, { x }, needed, work ) };
+            if ( const auto out{ comparison_over( arena, { }, { x }, needed, work, table_values ) };
                  out && is_comparison( arena.at( *out ).m_kind ) )
                 return *out;
 

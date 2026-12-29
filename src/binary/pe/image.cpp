@@ -336,6 +336,22 @@ namespace devmp::binary::pe {
                 m_functions.push_back( *f );
 
         m_functions_in_order = std::ranges::is_sorted( m_functions, { }, &function_t::m_begin );
+
+        if ( m_functions_in_order )
+            correct_functions( );
+    }
+
+    void c_image::correct_functions( ) {
+        for ( auto& f : m_functions ) {
+            if ( section_at( f.m_begin ) == section_at( f.last( ) ) )
+                continue;
+
+            for ( const auto& other : m_functions )
+                if ( other.m_begin >= f.m_begin && other.m_end < f.m_end )
+                    f.m_begin = other.m_end;
+        }
+
+        std::ranges::stable_sort( m_functions, { }, &function_t::m_begin );
     }
 
     const function_t* c_image::function_at( const c_rva rva ) const noexcept {

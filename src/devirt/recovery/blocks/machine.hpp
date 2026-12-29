@@ -77,6 +77,9 @@ namespace devmp::devirt::recovery::blocks {
         /// @brief whether an address that the VM had left in the frame was dropped
         [[nodiscard]] bool forgets_addresses( ) const noexcept { return m_forgets_addresses; }
 
+        /// @brief whether some path makes a call that no new code can make, see vmprotect::why_not_called
+        [[nodiscard]] bool refuses_call( ) const noexcept { return m_refuses_call; }
+
         /// @brief the state at the entry of the function at @p at: arguments, preserved registers and garbage
         [[nodiscard]] state_t entered( binary::c_address at );
 
@@ -667,6 +670,7 @@ namespace devmp::devirt::recovery::blocks {
         std::unordered_map< std::string, read_t >         m_reads{ };  ///< by the symbol of the value
         std::unordered_map< std::string, symbolic::id_t > m_chosen{ }; ///< see chosen_places
         bool                                              m_forgets_addresses{ };
+        bool                                              m_refuses_call{ };
 
         // numbers of the next symbols
         std::size_t m_loads{ };

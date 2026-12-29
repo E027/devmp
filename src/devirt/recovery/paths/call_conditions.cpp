@@ -45,7 +45,7 @@ namespace devmp::devirt::recovery {
 
         const auto symbols{ inputs_of( m_arena, c ) };
         const auto out{ symbols && m_work < m_limits.m_plain
-                            ? symbolic::solver::readable_condition( m_arena, *symbols, c, m_work )
+                            ? symbolic::solver::readable_condition( m_arena, *symbols, c, m_work, m_table_values )
                             : c };
 
         m_plain.emplace( c, out );
@@ -71,7 +71,7 @@ namespace devmp::devirt::recovery {
         if ( !symbols )
             return std::unexpected( "it takes a value the solver has no bits for" );
 
-        symbolic::solver::c_bit_blaster blaster{ m_arena, *symbols, m_limits.m_diagram };
+        symbolic::solver::c_bit_blaster blaster{ m_arena, *symbols, m_limits.m_diagram, m_table_values };
 
         const auto made{ blaster.blast( all ) };
 

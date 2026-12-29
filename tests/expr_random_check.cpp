@@ -7,6 +7,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -16,6 +17,7 @@
 #include "symbolic/expr/expr.hpp"
 #include "symbolic/expr/fold.hpp"
 #include "symbolic/solver/needed_bits.hpp"
+#include "symbolic/solver/table_values.hpp"
 
 namespace devmp::tests {
 
@@ -24,9 +26,11 @@ namespace devmp::tests {
         using symbolic::e_kind;
         using value_t = std::optional< std::uint64_t >; ///< none if the operation traps
 
-        constexpr std::size_t k_inputs{ 8 };
-        constexpr unsigned    k_seeds{ 60'000 };
-        constexpr unsigned    k_max_printed{ 10 };
+        constexpr std::size_t   k_inputs{ 8 };
+        constexpr unsigned      k_seeds{ 60'000 };
+        constexpr unsigned      k_max_printed{ 10 };
+        constexpr std::uint64_t k_table{ 0x1000 };
+        constexpr std::uint64_t k_entry_size{ 8 };
 
         using values_t = std::array< value_t, k_inputs >;
 
@@ -99,8 +103,13 @@ namespace devmp::tests {
 
             /// @brief the comparisons that failed
             [[nodiscard]] unsigned run( ) {
-                for ( const auto* name : { "x", "y", "z" } )
-                    add_symbol( name );
+                const auto over_a_table{ m_seed % 4 == 0 };
+
+                if ( over_a_table )
+                    add_table_read( );
+                else
+                    for ( const auto* name : { "x", "y", "z" } )
+                        add_symbol( name );
 
                 for ( auto left{ 4 + pick( 14 ) }; left != 0; --left ) {
                     m_pool.push_back( next( ) );
@@ -109,6 +118,9 @@ namespace devmp::tests {
                 }
 
                 check_partial_runs( m_pool.back( ) );
+
+                if ( over_a_table )
+                    check_table_values( );
 
                 return m_wrong;
             }
@@ -125,20 +137,58 @@ namespace devmp::tests {
 
             [[nodiscard]] const built_t& any( ) { return m_pool[ pick( m_pool.size( ) ) ]; }
 
+            /// @brief a value of @p width for every input, the edges of the width among them
+            [[nodiscard]] values_t any_values( const std::uint8_t width ) {
+                values_t out{ 0, ~0ULL, 1ULL << ( width * 8 - 1 ) };
+
+                for ( auto& value : out )
+                    value = value.value_or( m_random( ) ) & mask_of( width );
+
+                return out;
+            }
+
             void add_symbol( const std::string& name ) {
-                const auto width{ any_width( ) };
-                built_t    out{ m_arena.symbol( name, width ), width };
+                const auto    width{ any_width( ) };
+                const built_t out{ m_arena.symbol( name, width ), width, any_values( width ) };
 
-                for ( std::size_t i{ }; i < k_inputs; ++i ) {
-                    const std::array< std::uint64_t, 3 > edges{ 0, ~0ULL, 1ULL << ( width * 8 - 1 ) };
-                    const auto value{ ( i < edges.size( ) ? edges[ i ] : m_random( ) ) & mask_of( width ) };
-
-                    out.m_values[ i ] = value;
-
-                    m_inputs[ i ][ name ] = value;
-                }
+                for ( std::size_t i{ }; i < k_inputs; ++i )
+                    m_inputs[ i ][ name ] = *out.m_values[ i ];
 
                 m_pool.push_back( out );
+            }
+
+            /// @brief a read of constant memory, for every input another entry of a table
+            void add_table_read( ) {
+                const auto width{ any_width( ) };
+                const auto table{ any_values( width ) };
+
+                m_arena.set_constant_memory( [ table ]( const std::uint64_t address, const std::uint8_t ) {
+                    return table[ ( address - k_table ) / k_entry_size ];
+                } );
+
+                for ( std::size_t i{ }; i < k_inputs; ++i )
+                    m_inputs[ i ][ "p" ] = m_entries.emplace_back( k_table + i * k_entry_size );
+
+                m_pool.push_back( { m_arena.load( m_arena.symbol( "p", 8 ), width ), width, table } );
+            }
+
+            /// @brief the values for all entries at once, with room for a few expressions only. now and then the read
+            ///        is one of the same entries the other way round
+            void check_table_values( ) {
+                const auto                       load{ m_pool.front( ).m_id };
+                symbolic::solver::c_table_values values{ m_arena, pick( 400 ) };
+
+                for ( auto left{ 2 * m_pool.size( ) }; left != 0; --left ) {
+                    if ( pick( 8 ) == 0 )
+                        std::ranges::reverse( m_entries );
+
+                    const auto& built{ any( ) };
+                    const auto& got{ values.of( built.m_id, load, m_entries ) };
+
+                    for ( const auto& [ entry, value ] : std::views::zip( m_entries, got ) )
+                        if ( const auto input{ ( entry - k_table ) / k_entry_size }; built.m_values[ input ] )
+                            compare( "by entry", built, input, value );
+                }
             }
 
             /// @brief @p from at @p width: truncated or zero-extended
@@ -328,6 +378,7 @@ namespace devmp::tests {
             symbolic::c_arena                                                        m_arena{ };
             std::vector< built_t >                                                   m_pool{ };
             std::array< std::unordered_map< std::string, std::uint64_t >, k_inputs > m_inputs{ };
+            std::vector< std::uint64_t >                                             m_entries{ }; ///< of the table
             unsigned                                                                 m_compared{ };
             unsigned                                                                 m_wrong{ };
         };

@@ -154,6 +154,7 @@ namespace devmp::arch::x64 {
                 case ZYDIS_MNEMONIC_MFENCE:      return e_mnemonic::mfence;
                 case ZYDIS_MNEMONIC_SFENCE:      return e_mnemonic::sfence;
                 case ZYDIS_MNEMONIC_NOP:
+                case ZYDIS_MNEMONIC_CLD:         // the flag is clear already, std is not modelled
                 case ZYDIS_MNEMONIC_ENDBR64:
                 case ZYDIS_MNEMONIC_PAUSE:
                 case ZYDIS_MNEMONIC_LFENCE:      // x86 keeps loads in order without it
@@ -379,6 +380,15 @@ namespace devmp::arch::x64 {
             return s_table[ reg ];
         }
 
+        /// @brief whether it names a register that an instruction_t cannot describe, like cr8 or mm0
+        [[nodiscard]] bool names_other_register( const decoded_t& decoded ) noexcept {
+            return std::ranges::any_of( decoded.operands( ), []( const ZydisDecodedOperand& o ) {
+                return o.type == ZYDIS_OPERAND_TYPE_REGISTER
+                    && o.visibility != ZYDIS_OPERAND_VISIBILITY_HIDDEN
+                    && register_of( o.reg.value ).m_class == e_register_class::other;
+            } );
+        }
+
         /// @brief the whole register @p reg is a part of; empty for one a set cannot hold, like a segment
         [[nodiscard]] c_register_set set_of( const ZydisRegister reg ) noexcept {
             const auto& r{ register_of( reg ) };
@@ -408,15 +418,171 @@ namespace devmp::arch::x64 {
             return field( instruction.raw.disp.offset, instruction.raw.disp.size );
         }
 
+        /// @brief whether nothing of register operand @p index is used but its upper half, and that only as the one of
+        ///        the result. for some of these zydis says that they read it, for others not
+        [[nodiscard]] bool only_passes_upper_half(
+            const ZydisDecodedInstruction& instruction, const std::size_t index ) noexcept {
+            // a VEX form names the register apart from the one it writes. with two operands it is a load or a store
+            const auto is_vex{ instruction.encoding == ZYDIS_INSTRUCTION_ENCODING_VEX };
+
+            if ( index != ( is_vex ? 1U : 0U ) || ( is_vex && instruction.operand_count_visible < 3 ) )
+                return false;
+
+            switch ( instruction.mnemonic ) {
+                case ZYDIS_MNEMONIC_CVTSI2SD:
+                case ZYDIS_MNEMONIC_VCVTSI2SD:
+                case ZYDIS_MNEMONIC_CVTSI2SS:
+                case ZYDIS_MNEMONIC_VCVTSI2SS:
+                case ZYDIS_MNEMONIC_VCVTSD2SS:
+                case ZYDIS_MNEMONIC_VCVTSS2SD:
+                case ZYDIS_MNEMONIC_SQRTSD:
+                case ZYDIS_MNEMONIC_VSQRTSD:
+                case ZYDIS_MNEMONIC_SQRTSS:
+                case ZYDIS_MNEMONIC_VSQRTSS:
+                case ZYDIS_MNEMONIC_ROUNDSD:
+                case ZYDIS_MNEMONIC_VROUNDSD:
+                case ZYDIS_MNEMONIC_ROUNDSS:
+                case ZYDIS_MNEMONIC_VROUNDSS:
+                case ZYDIS_MNEMONIC_RCPSS:
+                case ZYDIS_MNEMONIC_VRCPSS:
+                case ZYDIS_MNEMONIC_RSQRTSS:
+                case ZYDIS_MNEMONIC_VRSQRTSS:
+                case ZYDIS_MNEMONIC_MOVHLPS:
+                case ZYDIS_MNEMONIC_VMOVHLPS:
+                case ZYDIS_MNEMONIC_MOVLPD:
+                case ZYDIS_MNEMONIC_VMOVLPD:
+                case ZYDIS_MNEMONIC_MOVLPS:
+                case ZYDIS_MNEMONIC_VMOVLPS:
+                case ZYDIS_MNEMONIC_VMOVSD:
+                case ZYDIS_MNEMONIC_VMOVSS:    return true;
+                default:                       return false;
+            }
+        }
+
         [[nodiscard]] c_register_set reads_of( const decoded_t& decoded ) noexcept {
             // a conditional write may leave the old value there, so that value matters too
             constexpr auto k_keeps{ ZYDIS_OPERAND_ACTION_MASK_READ | ZYDIS_OPERAND_ACTION_CONDWRITE };
             c_register_set out{ };
 
-            for ( const auto& operand : decoded.operands( ) )
+            for ( std::size_t index{ }; const auto& operand : decoded.operands( ) ) {
+                const auto is_passed_on{ only_passes_upper_half( decoded.m_instruction, index++ ) };
+
                 if ( operand.type == ZYDIS_OPERAND_TYPE_MEMORY )
                     out |= set_of( operand.mem.base ) | set_of( operand.mem.index );
-                else if ( operand.type == ZYDIS_OPERAND_TYPE_REGISTER && ( operand.actions & k_keeps ) != 0 )
+                else if ( operand.type == ZYDIS_OPERAND_TYPE_REGISTER
+                          && ( operand.actions & k_keeps ) != 0
+                          && !is_passed_on )
+                    out |= set_of( operand.reg.value );
+            }
+
+            return out;
+        }
+
+        /// @brief whether @p decoded is the VEX form of an operation on one number that passes the upper half of its
+        ///        first source on to the result
+        [[nodiscard]] bool is_vex_scalar( const decoded_t& decoded ) noexcept {
+            switch ( decoded.m_instruction.mnemonic ) {
+                case ZYDIS_MNEMONIC_VADDSD:
+                case ZYDIS_MNEMONIC_VADDSS:
+                case ZYDIS_MNEMONIC_VCMPSD:
+                case ZYDIS_MNEMONIC_VCMPSS:
+                case ZYDIS_MNEMONIC_VDIVSD:
+                case ZYDIS_MNEMONIC_VDIVSS:
+                case ZYDIS_MNEMONIC_VMAXSD:
+                case ZYDIS_MNEMONIC_VMAXSS:
+                case ZYDIS_MNEMONIC_VMINSD:
+                case ZYDIS_MNEMONIC_VMINSS:
+                case ZYDIS_MNEMONIC_VMULSD:
+                case ZYDIS_MNEMONIC_VMULSS:
+                case ZYDIS_MNEMONIC_VSUBSD:
+                case ZYDIS_MNEMONIC_VSUBSS: return true;
+                default:                    return only_passes_upper_half( decoded.m_instruction, 1 );
+            }
+        }
+
+        /// @brief whether @p decoded multiplies and adds one number. the upper half of the register it writes stays
+        [[nodiscard]] bool is_scalar_fma( const decoded_t& decoded ) noexcept {
+            return decoded.m_instruction.meta.isa_ext == ZYDIS_ISA_EXT_FMA && decoded.m_operands[ 1 ].size <= 64;
+        }
+
+        /// @brief whether the upper half of @p operand matters, vector register number @p source of those that
+        ///        @p decoded reads
+        [[nodiscard]] bool reads_upper_half(
+            const decoded_t& decoded, const ZydisDecodedOperand& operand, const std::size_t source ) noexcept {
+            // shuffles name the elements they take in their immediate, a part of it is for each source
+            const auto takes{ [ by = decoded.m_instruction.raw.imm[ 0 ].value.u,
+                                source ]( const ZyanU64 upper_of_first, const ZyanU64 upper_of_second ) {
+                return ( by & ( source == 0 ? upper_of_first : upper_of_second ) ) != 0;
+            } };
+
+            switch ( decoded.m_instruction.mnemonic ) {
+                case ZYDIS_MNEMONIC_MOVLHPS:
+                case ZYDIS_MNEMONIC_VMOVLHPS:
+                case ZYDIS_MNEMONIC_PUNPCKLBW:
+                case ZYDIS_MNEMONIC_VPUNPCKLBW:
+                case ZYDIS_MNEMONIC_PUNPCKLWD:
+                case ZYDIS_MNEMONIC_VPUNPCKLWD:
+                case ZYDIS_MNEMONIC_PUNPCKLDQ:
+                case ZYDIS_MNEMONIC_VPUNPCKLDQ:
+                case ZYDIS_MNEMONIC_UNPCKLPS:
+                case ZYDIS_MNEMONIC_VUNPCKLPS:
+                case ZYDIS_MNEMONIC_PUNPCKLQDQ:
+                case ZYDIS_MNEMONIC_VPUNPCKLQDQ:
+                case ZYDIS_MNEMONIC_UNPCKLPD:
+                case ZYDIS_MNEMONIC_VUNPCKLPD:
+                case ZYDIS_MNEMONIC_VUCOMISD:
+                case ZYDIS_MNEMONIC_VUCOMISS:
+                case ZYDIS_MNEMONIC_VBROADCASTSS: return false;
+                // the second one says by how much
+                case ZYDIS_MNEMONIC_PSLLW:
+                case ZYDIS_MNEMONIC_VPSLLW:
+                case ZYDIS_MNEMONIC_PSLLD:
+                case ZYDIS_MNEMONIC_VPSLLD:
+                case ZYDIS_MNEMONIC_PSLLQ:
+                case ZYDIS_MNEMONIC_VPSLLQ:
+                case ZYDIS_MNEMONIC_PSRLW:
+                case ZYDIS_MNEMONIC_VPSRLW:
+                case ZYDIS_MNEMONIC_PSRLD:
+                case ZYDIS_MNEMONIC_VPSRLD:
+                case ZYDIS_MNEMONIC_PSRLQ:
+                case ZYDIS_MNEMONIC_VPSRLQ:
+                case ZYDIS_MNEMONIC_PSRAW:
+                case ZYDIS_MNEMONIC_VPSRAW:
+                case ZYDIS_MNEMONIC_PSRAD:
+                case ZYDIS_MNEMONIC_VPSRAD:      return source == 0;
+                case ZYDIS_MNEMONIC_MOVHLPS:
+                case ZYDIS_MNEMONIC_VMOVHLPS:    return source == 1;
+                case ZYDIS_MNEMONIC_PUNPCKHBW:
+                case ZYDIS_MNEMONIC_VPUNPCKHBW:
+                case ZYDIS_MNEMONIC_PUNPCKHWD:
+                case ZYDIS_MNEMONIC_VPUNPCKHWD:
+                case ZYDIS_MNEMONIC_PUNPCKHDQ:
+                case ZYDIS_MNEMONIC_VPUNPCKHDQ:
+                case ZYDIS_MNEMONIC_UNPCKHPS:
+                case ZYDIS_MNEMONIC_VUNPCKHPS:
+                case ZYDIS_MNEMONIC_PUNPCKHQDQ:
+                case ZYDIS_MNEMONIC_VPUNPCKHQDQ:
+                case ZYDIS_MNEMONIC_UNPCKHPD:
+                case ZYDIS_MNEMONIC_VUNPCKHPD:   return true;
+                case ZYDIS_MNEMONIC_SHUFPS:
+                case ZYDIS_MNEMONIC_VSHUFPS:     return takes( 0x0A, 0xA0 );
+                case ZYDIS_MNEMONIC_SHUFPD:
+                case ZYDIS_MNEMONIC_VSHUFPD:     return takes( 0x01, 0x02 );
+                case ZYDIS_MNEMONIC_PSHUFD:
+                case ZYDIS_MNEMONIC_VPSHUFD:     return takes( 0xAA, 0 );
+                default:                         return operand.size >= 128 && !is_vex_scalar( decoded ) && !is_scalar_fma( decoded );
+            }
+        }
+
+        /// @brief see instruction_t::m_reads_upper
+        [[nodiscard]] c_register_set upper_halves_read( const decoded_t& decoded ) noexcept {
+            c_register_set out{ };
+
+            for ( std::size_t source{ }; const auto& operand : decoded.operands( ) )
+                if ( operand.type == ZYDIS_OPERAND_TYPE_REGISTER
+                     && ( operand.actions & ZYDIS_OPERAND_ACTION_MASK_READ ) != 0
+                     && register_of( operand.reg.value ).m_class == e_register_class::vector
+                     && reads_upper_half( decoded, operand, source++ ) )
                     out |= set_of( operand.reg.value );
 
             return out;
@@ -565,13 +731,23 @@ namespace devmp::arch::x64 {
             return writes || writes_of( decoded ).m_zf;
         }
 
-        /// @brief see instruction_t::m_keeps_upper_half. a VEX form takes that half from another register
-        [[nodiscard]] bool keeps_upper_half( const decoded_t& decoded ) noexcept {
-            switch ( decoded.m_instruction.mnemonic ) {
+        /// @brief see instruction_t::m_upper_half_of
+        [[nodiscard]] c_register_set upper_half_of( const decoded_t& decoded ) noexcept {
+            const auto  operands{ decoded.operands( ) };
+            const auto& instruction{ decoded.m_instruction };
+
+            if ( instruction.encoding == ZYDIS_INSTRUCTION_ENCODING_VEX ) {
+                if ( is_scalar_fma( decoded ) )
+                    return set_of( operands[ 0 ].reg.value );
+
+                return is_vex_scalar( decoded ) ? set_of( operands[ 1 ].reg.value ) : c_register_set{ };
+            }
+
+            switch ( instruction.mnemonic ) {
                 // these write 64 bits, but it is the upper half they write
                 case ZYDIS_MNEMONIC_MOVHPS:
                 case ZYDIS_MNEMONIC_MOVHPD:
-                case ZYDIS_MNEMONIC_MOVLHPS: return false;
+                case ZYDIS_MNEMONIC_MOVLHPS: return { };
                 default:                     break;
             }
 
@@ -581,13 +757,13 @@ namespace devmp::arch::x64 {
                     && register_of( o.reg.value ).m_class == e_register_class::vector;
             } };
 
-            const auto operands{ decoded.operands( ) };
             const auto written{ std::ranges::find_if( operands, is_written_vector ) };
 
-            return decoded.m_instruction.encoding == ZYDIS_INSTRUCTION_ENCODING_LEGACY
-                && written != operands.end( )
-                && written->size <= 64
-                && std::ranges::count_if( operands, is_written_vector ) == 1;
+            return written != operands.end( )
+                        && written->size <= 64
+                        && std::ranges::count_if( operands, is_written_vector ) == 1
+                     ? set_of( written->reg.value )
+                     : c_register_set{ };
         }
 
         [[nodiscard]] bool is_undefined( const ZydisMnemonic mnemonic ) noexcept {
@@ -610,8 +786,7 @@ namespace devmp::arch::x64 {
 
         [[nodiscard]] operand_t translate(
             const ZydisDecodedInstruction& instruction, const ZydisDecodedOperand& source ) noexcept {
-            operand_t out{ .m_size    = source.size,
-                           .m_is_read = ( source.actions & ZYDIS_OPERAND_ACTION_MASK_READ ) != 0 };
+            operand_t out{ .m_size = source.size };
 
             switch ( source.type ) {
                 case ZYDIS_OPERAND_TYPE_REGISTER:
@@ -729,34 +904,36 @@ namespace devmp::arch::x64 {
             return std::nullopt;
 
         const auto& instruction{ decoded->m_instruction };
-        const auto  mnemonic{ classify( instruction ) };
-        const auto  vector{ classify_vector( instruction ) };
+        const auto  described{ !names_other_register( *decoded ) };
+        const auto  mnemonic{ described ? classify( instruction ) : e_mnemonic::other };
+        const auto  vector{ described ? classify_vector( instruction ) : e_vector_op::none };
         const auto  vex{ vector != e_vector_op::none && instruction.encoding == ZYDIS_INSTRUCTION_ENCODING_VEX };
         const auto  computes{ only_computes( *decoded ) };
 
         instruction_t out{
-            .m_mnemonic         = mnemonic,
-            .m_length           = instruction.length,
-            .m_operand_bits     = instruction.operand_width,
-            .m_operand_count    = kept_operands( mnemonic, instruction ),
-            .m_flow             = classify_flow( instruction.meta.category ),
-            .m_condition        = condition_of( mnemonic, instruction.opcode ),
-            .m_repeat           = repeat_of( instruction ),
-            .m_segment          = segment_of( instruction ),
-            .m_locked           = ( instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK ) != 0,
-            .m_vector           = vector,
-            .m_vex              = vex,
-            .m_wide             = vex && instruction.avx.vector_length == 256,
-            .m_zeroes_upper     = instruction.mnemonic == ZYDIS_MNEMONIC_VZEROUPPER,
-            .m_avx              = is_avx( instruction ),
-            .m_x87              = classify_x87( instruction ),
-            .m_computes         = computes,
-            .m_keeps_upper_half = computes && keeps_upper_half( *decoded ),
-            .m_undefined        = is_undefined( instruction.mnemonic ),
-            .m_moves_mode       = moves_mode( instruction.mnemonic ),
-            .m_relative         = relative_field( instruction ),
-            .m_reads            = reads_of( *decoded ),
-            .m_writes           = writes_of( *decoded ),
+            .m_mnemonic      = mnemonic,
+            .m_length        = instruction.length,
+            .m_operand_bits  = instruction.operand_width,
+            .m_operand_count = kept_operands( mnemonic, instruction ),
+            .m_flow          = classify_flow( instruction.meta.category ),
+            .m_condition     = condition_of( mnemonic, instruction.opcode ),
+            .m_repeat        = repeat_of( instruction ),
+            .m_segment       = segment_of( instruction ),
+            .m_locked        = ( instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK ) != 0,
+            .m_vector        = vector,
+            .m_vex           = vex,
+            .m_wide          = vex && instruction.avx.vector_length == 256,
+            .m_zeroes_upper  = instruction.mnemonic == ZYDIS_MNEMONIC_VZEROUPPER,
+            .m_avx           = is_avx( instruction ),
+            .m_x87           = classify_x87( instruction ),
+            .m_computes      = computes,
+            .m_upper_half_of = computes ? upper_half_of( *decoded ) : c_register_set{ },
+            .m_undefined     = is_undefined( instruction.mnemonic ),
+            .m_moves_mode    = moves_mode( instruction.mnemonic ),
+            .m_relative      = relative_field( instruction ),
+            .m_reads         = reads_of( *decoded ),
+            .m_reads_upper   = upper_halves_read( *decoded ),
+            .m_writes        = writes_of( *decoded ),
         };
 
         std::ranges::transform(

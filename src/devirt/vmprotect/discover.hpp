@@ -34,9 +34,6 @@ namespace devmp::devirt::vmprotect {
 
         /// what it was called with. an argument that turned out to be a pointer is one into the scratch memory
         std::vector< std::uint64_t > m_args{ };
-
-        /// other candidates that its run went through: pieces of its stub and places where it enters the VM again
-        std::vector< binary::c_rva > m_inner{ };
     };
 
     /// @brief how many emulators to run at once. each one records a whole call, so there is an upper limit
@@ -51,7 +48,8 @@ namespace devmp::devirt::vmprotect {
     /// @brief the virtualized functions of @p image. everything that may begin a function is called with @p args, and
     ///        the ones that soon get into the VM without returning or entering another function are it
     /// @note calling the branch into the VM is no use, the stub before it pushes the key the VM needs. a candidate that
-    ///       the run of another one goes through is a piece of that one, unless the exception table lists it
+    ///       the run of another one goes through is a piece of that one, unless the exception table lists it. none
+    ///       begins in the middle of a listed function
     /// @param max_steps for each run
     /// @param workers has no influence on the result
     [[nodiscard]] std::vector< vm_function_t > discover_vm_functions(

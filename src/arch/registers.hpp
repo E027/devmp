@@ -52,6 +52,12 @@ namespace devmp::arch {
     /// @brief x87 control word of a new thread: 53-bit precision, exceptions masked
     inline constexpr std::uint64_t k_x87_control{ 0x27F };
 
+    /// @brief mxcsr of a new thread: round to nearest, exceptions masked
+    inline constexpr std::uint32_t k_mxcsr{ 0x1F80 };
+
+    /// @brief the bits of mxcsr that collect the exceptions there were. the others are the mode it computes in
+    inline constexpr std::uint32_t k_mxcsr_seen{ 0x3F };
+
     inline constexpr std::array< const char*, k_gpr_count > k_gpr_names{
         "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
     };

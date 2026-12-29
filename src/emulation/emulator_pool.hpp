@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <stop_token>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -49,6 +50,7 @@ namespace devmp::emulation {
             std::size_t        m_next{ }; ///< the next index to hand out
             std::size_t        m_finished{ };
             std::exception_ptr m_error{ };
+            std::string        m_task{ }; ///< what the thread that waits for it works on
         };
 
         void work( c_emulator& emulator, const std::stop_token& stop );

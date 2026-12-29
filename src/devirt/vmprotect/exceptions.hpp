@@ -93,6 +93,11 @@ namespace devmp::devirt::vmprotect {
     ///        and must not become a part of the new code of that one
     [[nodiscard]] bool is_handler_of_native( const emulation::c_program& image, binary::c_rva rva );
 
+    /// @brief every place in code that the exception tables of @p f name. what is not in the function itself runs only
+    ///        for exceptions, like a catch block or a filter
+    [[nodiscard]] std::vector< binary::c_rva > named_by_tables_of(
+        const emulation::c_program& image, const binary::pe::function_t& f );
+
     /// @brief whether only exceptions run the code at @p at: it is in a catch block, in a __finally, or in a function
     ///        that the compiler made to call a destructor for something in the frame
     [[nodiscard]] bool is_run_by_exceptions( const emulation::c_program& image, binary::c_rva at );

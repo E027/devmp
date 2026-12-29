@@ -35,6 +35,8 @@ namespace devmp::binary::pe {
         c_rva m_end{ }; ///< one past the last byte
         c_rva m_unwind{ };
 
+        [[nodiscard]] c_rva last( ) const noexcept { return c_rva{ m_end.value( ) - 1 }; }
+
         bool operator==( const function_t& ) const = default;
     };
 
@@ -230,6 +232,11 @@ namespace devmp::binary::pe {
         [[nodiscard]] std::span< const std::uint8_t > exception_table( ) const noexcept;
 
         void read_functions( );
+
+        /// @brief gives entries that reach from one section into another the beginning they should have. of several
+        ///        exception handlers VMProtect lists the first that way: only the end is right, and the code begins
+        ///        where the entry before it ends
+        void correct_functions( );
 
         /// @brief the first entry that begins there, or null
         [[nodiscard]] const function_t* function_from( c_rva begin ) const noexcept;

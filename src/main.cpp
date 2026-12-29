@@ -22,6 +22,7 @@
 
 #include "binary/pe/file.hpp"
 #include "devirt/program.hpp"
+#include "diagnostics/failure.hpp"
 #include "diagnostics/journal.hpp"
 #include "diagnostics/output.hpp"
 #include "emulation/program.hpp"
@@ -342,6 +343,8 @@ namespace {
 } // namespace
 
 int main( const int argc, const char* const* const argv ) {
+    devmp::diagnostics::report_failures( );
+
     try {
         return run( { argv + 1, argv + argc } );
     }

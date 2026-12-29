@@ -71,6 +71,9 @@ namespace devmp::devirt::replay {
         /// @note the stack does not count, no other thread uses it
         [[nodiscard]] bool is_atomic( const arch::x64::instruction_t& dec ) const;
 
+        /// @brief whether @p dec writes through a segment, which nothing in the model's memory is
+        [[nodiscard]] bool writes_to_thread( const arch::x64::instruction_t& dec ) const;
+
         /// @brief whether @p dec gets the answer that it got in the run. true for cpuid and rdtsc in an image whose
         ///        loader has run in the emulator
         /// @note the code there compares the processor with what the loader has found, and by the time it picks the

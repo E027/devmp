@@ -653,6 +653,15 @@ namespace devmp::binary::pe {
              | std::ranges::to< std::vector >( );
     }
 
+    std::vector< c_rva > c_cxx_function::places_in_code( ) const {
+        auto out{ handlers( ) };
+
+        out.append_range( destructors( ) | std::views::transform( &destructor_t::m_code ) );
+        out.append_range( m_places | std::views::transform( &place_t::m_begin ) );
+
+        return out;
+    }
+
     std::size_t c_cxx_function::depth_at( const c_rva at ) const {
         return depth_of( state_at( at ) );
     }

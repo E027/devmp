@@ -26,9 +26,6 @@ namespace devmp::binary::pe {
 
         [[nodiscard]] e_version version( ) const noexcept { return m_version; }
 
-        /// @brief where it was read from. with version 3 a function and its catch blocks have the same one
-        [[nodiscard]] c_rva table( ) const noexcept { return m_table; }
-
         /// @brief the table @p tried is from, without the code ranges. none: see read
         [[nodiscard]] static std::optional< c_cxx_function > read_table( const c_image& image, const try_t& tried );
 
@@ -51,6 +48,9 @@ namespace devmp::binary::pe {
         [[nodiscard]] std::vector< destructor_t > destructors( ) const;
 
         [[nodiscard]] std::vector< c_rva > handlers( ) const;
+
+        /// @brief every place in code that its tables name: handlers, destructors and where a state begins
+        [[nodiscard]] std::vector< c_rva > places_in_code( ) const;
 
         /// @brief whether a throw that gets here ends the program
         [[nodiscard]] bool is_noexcept( ) const noexcept { return m_noexcept; }
@@ -116,7 +116,7 @@ namespace devmp::binary::pe {
         /// @brief from @p state outwards
         [[nodiscard]] std::vector< unwinding_t > steps_from( std::int32_t state ) const;
 
-        c_rva                      m_table{ };
+        c_rva                      m_table{ };    ///< where it was read from
         c_rva                      m_function{ }; ///< see try_t
         std::vector< state_t >     m_states{ };
         std::vector< try_block_t > m_tries{ };  ///< inner ones first

@@ -138,7 +138,7 @@ namespace devmp::tests {
 
             const auto code{ devirt::code_of( file, image, explorer, oracles, { }, function, log ) };
 
-            return code ? "" : code.error( );
+            return code ? "" : code.error( ).m_why;
         }
 
         /// @brief the code of the blocks is judged on the headers the program has, alone and with a call before it
@@ -175,7 +175,7 @@ namespace devmp::tests {
             diagnostics::c_journal log{ };
             const auto             lifted{ devirt::recovery::blocks::lift( *made.m_image, k_function, nullptr, log ) };
 
-            expect_equal( "the headers by themselves: lifted", lifted ? "" : lifted.error( ), "" );
+            expect_equal( "the headers by themselves: lifted", lifted ? "" : lifted.error( ).m_why, "" );
 
             if ( !lifted || !made.m_analysis )
                 return;

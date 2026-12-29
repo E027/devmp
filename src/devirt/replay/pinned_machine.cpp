@@ -206,15 +206,20 @@ namespace devmp::devirt::replay {
     }
 
     bool c_pinned_machine::is_atomic( const instruction_t& dec ) const {
-        using namespace emulation::layout;
-
         if ( dec.m_mnemonic == e_mnemonic::mfence || dec.m_mnemonic == e_mnemonic::sfence )
             return true;
 
         // xchg with memory is locked without the prefix. the VM also locks some of its accesses to the stack
         return ( dec.m_locked || dec.m_mnemonic == e_mnemonic::xchg )
             && std::ranges::any_of( m_accesses, []( const emulation::access_t& a ) {
-                   return a.m_address < k_stack_base || a.m_address >= k_stack_base + k_stack_size;
+                   return !emulation::c_emulator::in_stack( a.m_address );
+               } );
+    }
+
+    bool c_pinned_machine::writes_to_thread( const instruction_t& dec ) const {
+        return dec.m_segment != arch::x64::e_segment::none
+            && std::ranges::any_of( m_accesses, []( const emulation::access_t& a ) {
+                   return a.m_write && !emulation::c_emulator::in_stack( a.m_address );
                } );
     }
 
@@ -417,17 +422,11 @@ namespace devmp::devirt::replay {
 
     void c_pinned_machine::unmodelled( const instruction_t& dec ) {
         if ( std::ranges::any_of( m_accesses, &emulation::access_t::m_write ) ) {
-            auto has_address{ false };
-
             for ( const auto& op : dec.operands( ) )
-                if ( op.m_kind == e_operand_kind::memory ) {
-                    has_address = true;
-
+                if ( op.m_kind == e_operand_kind::memory )
                     std::ignore = pin_address( op );
-                }
 
-            // without an operand the address is in some register
-            if ( !has_address || is_bit_string( dec ) )
+            if ( is_bit_string( dec ) )
                 for ( std::size_t r{ }; r < k_gpr_count; ++r )
                     if ( r != k_rsp && dec.m_reads.has_gpr( r ) )
                         pin_value( m_gpr[ r ], m_registers[ r ], m_address_pins );

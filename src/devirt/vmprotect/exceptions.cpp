@@ -440,6 +440,20 @@ namespace devmp::devirt::vmprotect {
         } );
     }
 
+    std::vector< binary::c_rva > named_by_tables_of(
+        const emulation::c_program& image, const binary::pe::function_t& f ) {
+        const auto handler{ image.handler_of( f ) };
+
+        if ( !handler )
+            return { };
+        if ( const auto cxx{ c_cxx_function::read( image.pe( ), *handler ) } )
+            return cxx->places_in_code( );
+
+        const auto scopes{ scopes_of( image, *handler ) };
+
+        return scopes ? scopes->places_in_code( ) : std::vector< binary::c_rva >{ };
+    }
+
     bool is_run_by_exceptions( const emulation::c_program& image, const binary::c_rva at ) {
         const auto parts{ parts_of( image ) };
 

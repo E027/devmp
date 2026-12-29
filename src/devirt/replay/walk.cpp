@@ -210,6 +210,9 @@ namespace devmp::devirt::replay {
                 if ( dec.m_x87 != arch::x64::e_x87::none )
                     m_check.uses_x87( );
 
+                if ( !dec.is_known( ) || m_machine.writes_to_thread( dec ) )
+                    m_check.goes_beyond( );
+
                 // before the instruction overwrites the registers it depends on
                 const auto is_known{ !is_last( ) && m_machine.has_known_answer( dec ) };
 

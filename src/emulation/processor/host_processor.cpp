@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <intrin.h>
 #include <windows.h>
 
 #include "arch/x64/encoder.hpp"
@@ -20,14 +21,14 @@ namespace devmp::emulation {
         }
 
         /// @brief a function of its own because __try does not go together with objects that have destructors
+        /// @note no exception may get out: the callers are blocks that Unicorn has translated, and nobody can unwind
+        ///       those
         [[nodiscard]] bool step( host_registers_t* const registers, const void* const code ) noexcept {
             __try {
                 devmp_host_step( registers, code );
                 return true;
             }
-            __except (
-                GetExceptionCode( ) == EXCEPTION_ILLEGAL_INSTRUCTION ? EXCEPTION_EXECUTE_HANDLER
-                                                                     : EXCEPTION_CONTINUE_SEARCH ) {
+            __except ( EXCEPTION_EXECUTE_HANDLER ) {
                 return false;
             }
         }
@@ -72,7 +73,7 @@ namespace devmp::emulation {
     }
 
     bool c_host_processor::run( const std::span< const std::uint8_t > code, host_registers_t& registers ) {
-        constexpr std::uint32_t k_no_exceptions{ 0x1F80 };
+        constexpr std::uint32_t k_defined{ 0xFFFF };
 
         if ( !has_ymm( ) || code.empty( ) || code.size( ) >= k_slot )
             return false;
@@ -87,15 +88,21 @@ namespace devmp::emulation {
         if ( at == nullptr )
             return false;
 
-        // an exception would hit this process, and the emulator raises none either
-        registers.m_mxcsr |= k_no_exceptions;
+        // an exception would hit this process, and the emulator raises none either. it also takes bits that mean
+        // nothing, which the processor refuses
+        registers.m_mxcsr = ( registers.m_mxcsr & k_defined ) | arch::k_mxcsr;
 
         // the other flags belong to this process
         const auto others{ registers.m_flags & ~arch::k_arithmetic_flags };
 
         registers.m_flags &= arch::k_arithmetic_flags;
 
+        const auto mode{ _mm_getcsr( ) };
         const auto ran{ step( &registers, at ) };
+
+        // devmp_host_step puts it back only if the instruction comes back
+        if ( !ran )
+            _mm_setcsr( mode );
 
         registers.m_flags = ( registers.m_flags & arch::k_arithmetic_flags ) | others;
 

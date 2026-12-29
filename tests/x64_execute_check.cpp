@@ -6,14 +6,17 @@
 #include <functional>
 #include <intrin.h>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <smmintrin.h>
 #include <span>
 #include <string>
 #include <tmmintrin.h>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "arch/registers.hpp"
@@ -507,10 +510,10 @@ namespace devmp::tests {
 
     } // namespace
 
-    /// @brief what the machine with whole ymm registers makes of @p code, against this processor
-    /// @brief runs @p code, which writes one xmm register, on numbers of any kind
-    /// @return whether the upper half of it was left alone each time; none: this processor does not have it
-    static std::optional< bool > leaves_upper_half( const std::vector< std::uint8_t >& code, const std::size_t to ) {
+    /// @brief runs @p code, which writes xmm register @p to, on numbers of any kind
+    /// @return whether each time the upper half of it was what had been that of register @p from
+    [[nodiscard]] static bool passes_upper_half(
+        const std::vector< std::uint8_t >& code, const std::size_t to, const std::size_t from ) {
         emulation::c_host_processor processor{ };
         std::mt19937_64             rnd{ code.back( ) };
 
@@ -522,63 +525,235 @@ namespace devmp::tests {
 
             std::ranges::generate( now.m_gprs, std::ref( rnd ) );
 
-            const auto before{ now.m_vectors[ to ][ 1 ] };
+            const auto before{ now.m_vectors[ from ][ 1 ] };
 
-            if ( !processor.run( code, now ) )
-                return std::nullopt;
-
-            if ( now.m_vectors[ to ][ 1 ] != before )
+            if ( !processor.run( code, now ) || now.m_vectors[ to ][ 1 ] != before )
                 return false;
         }
 
         return true;
     }
 
-    /// @brief goes through all SSE instructions with two registers and checks whether they leave the upper half of the
-    ///        result alone
-    static void check_kept_halves( ) {
-        constexpr std::array< std::uint8_t, 4 > k_prefixes{ 0x90, 0x66, 0xF2, 0xF3 }; // 90h: a nop before it, no prefix
-        constexpr std::array< std::uint8_t, 3 > k_maps{ 0x00, 0x38, 0x3A };
-        constexpr std::uint8_t                  k_registers{ 0xCA }; // xmm1, xmm2
+    /// @brief an SSE instruction of xmm1 and xmm2, or the AVX one with xmm0 as its first source
+    /// @param prefix 0 for none
+    /// @param map the byte behind 0Fh, 0 for none
+    /// @param by the immediate, for those that have one
+    [[nodiscard]] static std::vector< std::uint8_t > with_two_registers(
+        const std::uint8_t prefix,
+        const std::uint8_t map,
+        const std::uint8_t opcode,
+        const std::uint8_t by,
+        const bool         is_avx ) {
+        constexpr std::uint8_t k_registers{ 0xCA };
 
-        int kept{ };
+        if ( is_avx ) {
+            const auto number_of{ []( const std::uint8_t value, const std::array< std::uint8_t, 4 >& all ) {
+                return static_cast< std::uint8_t >( std::ranges::find( all, value ) - all.begin( ) );
+            } };
 
-        for ( const auto prefix : k_prefixes )
-            for ( const auto map : k_maps )
-                for ( int opcode{ }; opcode <= 0xFF; ++opcode ) {
-                    std::vector< std::uint8_t > code{ 0x0F };
+            const auto of_map{ number_of( map, { 0xFF, 0x00, 0x38, 0x3A } ) };
+            const auto of_prefix{ number_of( prefix, { 0x00, 0x66, 0xF3, 0xF2 } ) };
 
-                    if ( prefix != k_prefixes.front( ) )
-                        code.insert( code.begin( ), prefix );
+            return { 0xC4,
+                     static_cast< std::uint8_t >( 0xE0 | of_map ),
+                     static_cast< std::uint8_t >( 0x78 | of_prefix ),
+                     opcode,
+                     k_registers,
+                     by };
+        }
 
-                    if ( map != 0 )
-                        code.push_back( map );
+        std::vector< std::uint8_t > out{ 0x0F };
 
-                    code.insert( code.end( ), { static_cast< std::uint8_t >( opcode ), k_registers, 0x02 } );
+        if ( prefix != 0 )
+            out.insert( out.begin( ), prefix );
 
-                    const auto i{ arch::x64::decode( code ) };
+        if ( map != 0 )
+            out.push_back( map );
 
-                    if ( !i || !i->m_keeps_upper_half )
-                        continue;
+        out.insert( out.end( ), { opcode, k_registers, by } );
 
-                    code.resize( i->m_length );
-
-                    const auto to{ i->m_operands[ 0 ].m_register.xmm( ) };
-                    const auto what{ std::format( "{:#x} {:#x} {:#x}", prefix, map, opcode ) };
-
-                    expect_true( what + ": writes a register", to.has_value( ) );
-
-                    if ( !to )
-                        continue;
-
-                    expect_true( what + ": leaves the upper half", leaves_upper_half( code, *to ).value_or( true ) );
-
-                    ++kept;
-                }
-
-        expect_true( std::format( "scalar operations are known as such ({})", kept ), kept >= 20 );
+        return out;
     }
 
+    /// @brief calls @p check with all of these that only compute, and a name for each. this processor may lack some
+    static void for_each_of_two( const std::uint8_t by, const auto& check ) {
+        constexpr std::array< std::uint8_t, 4 > k_prefixes{ 0x00, 0x66, 0xF2, 0xF3 };
+        constexpr std::array< std::uint8_t, 3 > k_maps{ 0x00, 0x38, 0x3A };
+
+        emulation::c_host_processor processor{ };
+
+        for ( const auto [ is_avx, prefix, map, opcode ] : std::views::cartesian_product(
+                  std::array{ false, true }, k_prefixes, k_maps, std::views::iota( 0, 0x100 ) ) ) {
+            // these begin the instructions of another map
+            if ( map == 0 && std::ranges::contains( k_maps, opcode ) )
+                continue;
+
+            auto code{ with_two_registers( prefix, map, static_cast< std::uint8_t >( opcode ), by, is_avx ) };
+
+            const auto                  i{ arch::x64::decode( code ) };
+            emulation::host_registers_t any{ .m_mxcsr = 0x1F80 };
+
+            if ( !i || !i->m_computes )
+                continue;
+
+            code.resize( i->m_length );
+
+            if ( processor.run( code, any ) )
+                check(
+                    *i, code,
+                    std::format( "{}{:#x} {:#x} {:#x}, {:#x}", is_avx ? "avx " : "", prefix, map, opcode, by ) );
+        }
+    }
+
+    static void check_passed_halves( ) {
+        for_each_of_two( 2, []( const auto& i, const auto& code, const std::string& what ) {
+            const auto to{ i.m_operands[ 0 ].m_register.xmm( ) };
+
+            if ( !to || !i.m_writes.m_registers.has_xmm( *to ) ) {
+                expect_true( what + ": no result, so no upper half", i.m_upper_half_of.empty( ) );
+                return;
+            }
+
+            for ( const std::size_t from : { 0, 1, 2 } )
+                expect_true(
+                    std::format( "{}: the upper half of xmm{}", what, from ),
+                    i.m_upper_half_of.has_xmm( from )
+                        == ( passes_upper_half( code, *to, from ) && !i.m_reads_upper.has_xmm( from ) ) );
+        } );
+    }
+
+    /// @brief a number of a kind that changes with @p trial: any, one that is a count of bits to shift by, and one
+    ///        whose elements are often equal to those of another
+    [[nodiscard]] static std::uint64_t some_number( const int trial, std::mt19937_64& rnd ) {
+        switch ( trial % 3 ) {
+            case 0:  return rnd( );
+            case 1:  return rnd( ) % 8;
+            default: return rnd( ) & 0x0101'0101'0101'0101;
+        }
+    }
+
+    /// @brief whether the result of @p i depends on half @p half of register @p r, going by a few numbers. bits that
+    ///        only stay where they are do not count, but for a lower half that gets a new upper one. neither do those
+    ///        that a scalar operation passes on to the same place of its result
+    [[nodiscard]] static bool depends_on_half(
+        const arch::x64::instruction_t&    i,
+        const std::vector< std::uint8_t >& code,
+        const std::size_t                  r,
+        const std::size_t                  half ) {
+        emulation::c_host_processor processor{ };
+        std::mt19937_64             rnd{ code.back( ) };
+        std::uint64_t               changed{ };
+        std::uint64_t               different{ };
+
+        for ( int trial{ }; trial < 48; ++trial ) {
+            emulation::host_registers_t one{ .m_mxcsr = 0x1F80 };
+
+            // the lengths of the strings that pcmpestri compares
+            one.m_gprs[ k_rax ] = one.m_gprs[ arch::k_rdx ] = 5;
+
+            for ( auto& v : one.m_vectors )
+                std::ranges::generate( v, [ & ] { return some_number( trial, rnd ); } );
+
+            auto other{ one };
+
+            other.m_vectors[ r ][ half ] = some_number( trial, rnd );
+
+            const auto of_one{ one.m_vectors[ r ][ half ] };
+            const auto of_other{ other.m_vectors[ r ][ half ] };
+
+            if ( !processor.run( code, one ) || !processor.run( code, other ) )
+                return false;
+
+            auto& after{ one.m_vectors[ r ][ half ] };
+            auto& after_other{ other.m_vectors[ r ][ half ] };
+
+            if ( const auto to{ i.m_operands[ 0 ].m_register.xmm( ) }; i.m_upper_half_of.has_xmm( r ) && *to != r ) {
+                const auto now{ one.m_vectors[ *to ][ half ] };
+                auto&      now_other{ other.m_vectors[ *to ][ half ] };
+                const auto passed{ half == 1 ? ~0ULL : ~0ULL << 32U };
+
+                if ( ( ( now ^ of_one ) & passed ) == 0 && ( ( now_other ^ of_other ) & passed ) == 0 )
+                    now_other = ( now_other & ~passed ) | ( now & passed );
+            }
+
+            changed |= ( after ^ of_one ) | ( after_other ^ of_other );
+            different |= after ^ after_other;
+
+            after_other = after;
+
+            if ( one.m_vectors != other.m_vectors || one.m_gprs != other.m_gprs || one.m_flags != other.m_flags )
+                return true;
+        }
+
+        const auto is_joined{ half == 0 && changed == 0 && i.m_writes.m_registers.has_xmm( r ) };
+
+        return is_joined || ( changed & different ) != 0;
+    }
+
+    static void check_read_halves( ) {
+        /// what is so for one of the immediates at least
+        struct known_t {
+            bool m_described{ }; ///< the decoder has the register as read
+            bool m_found{ };     ///< the processor needs it
+            bool m_upper_described{ };
+            bool m_upper_found{ };
+        };
+
+        /// they leave some elements of the target or need only some of a source, which the decoder does not say: pinsr,
+        /// insertps, the blends and sha256
+        const std::set< std::string > k_rough{ "0x66 0x0 0xc4",  "0x66 0x3a 0x20", "0x66 0x3a 0x21",
+                                               "0x66 0x3a 0x22", "0x66 0x3a 0xc",  "0x66 0x3a 0xd",
+                                               "0x66 0x3a 0xe",  "0x0 0x38 0xcb",  "0x0 0x38 0xcc" };
+
+        std::map< std::pair< std::string, std::size_t >, known_t > all{ };
+
+        // the shuffles are the ones whose immediate matters
+        for ( const auto by :
+              { 0x00, 0x01, 0x02, 0x04, 0x05, 0x08, 0x0C, 0x10, 0x20, 0x40, 0x44, 0x50, 0x80, 0xE0, 0xEE } )
+            for_each_of_two(
+                static_cast< std::uint8_t >( by ),
+                [ &all ]( const auto& i, const auto& code, const std::string& what ) {
+                    using enum arch::x64::e_vector_op;
+
+                    const auto is_shuffle{ i.m_vector == pshufd || code.end( )[ -3 ] == 0xC6 };
+
+                    for ( const std::size_t r : { 0, 1, 2 } ) {
+                        const auto of_upper{ depends_on_half( i, code, r, 1 ) };
+                        auto&      known{ all[ { what.substr( 0, what.rfind( ',' ) ), r } ] };
+
+                        known.m_described |= i.m_reads.has_xmm( r );
+                        known.m_found |= of_upper || depends_on_half( i, code, r, 0 );
+                        known.m_upper_described |= i.m_reads_upper.has_xmm( r );
+                        known.m_upper_found |= of_upper;
+
+                        if ( is_shuffle )
+                            expect_true(
+                                std::format( "{}: the upper half of xmm{}", what, r ),
+                                i.m_reads_upper.has_xmm( r ) == of_upper );
+                    }
+                } );
+
+        for ( const auto& [ what, known ] : all ) {
+            const auto name{ std::format( "{} reads xmm{}", what.first, what.second ) };
+
+            expect_true( name, known.m_described == known.m_found );
+            expect_true(
+                name + ", the upper half", known.m_upper_described == known.m_upper_found
+                                               || ( known.m_upper_described && k_rough.contains( what.first ) ) );
+        }
+
+        const auto reads_xmm1{
+            []( const std::vector< std::uint8_t >& code ) { return arch::x64::decode( code )->m_reads.has_xmm( 1 ); } };
+
+        // these have no form with two registers
+        expect_true( "movlpd xmm1, [rcx] replaces the lower half", !reads_xmm1( { 0x66, 0x0F, 0x12, 0x09 } ) );
+        expect_true( "so does movlps", !reads_xmm1( { 0x0F, 0x12, 0x09 } ) );
+        expect_true( "movhpd xmm1, [rcx] joins it with a new upper one", reads_xmm1( { 0x66, 0x0F, 0x16, 0x09 } ) );
+        expect_true( "so does movhps", reads_xmm1( { 0x0F, 0x16, 0x09 } ) );
+        expect_true( "vmovsd [rcx], xmm1 stores it", reads_xmm1( { 0xC5, 0xFB, 0x11, 0x09 } ) );
+    }
+
+    /// @brief what the machine with whole ymm registers makes of @p code, against this processor
     static void check_wide_one( const std::string& name, const std::vector< std::uint8_t >& code ) {
         symbolic::c_arena           arena{ };
         c_register_machine          m{ arena, true };
@@ -1110,7 +1285,8 @@ namespace devmp::tests {
             },
             []( const regs_t& r ) { return ( r[ k_rbx ] & 0xFF ) != 0; } );
 
-        check_kept_halves( );
+        check_passed_halves( );
+        check_read_halves( );
 
         // an instruction the dispatcher does not model is handed to the machine, and nothing else is touched
         {

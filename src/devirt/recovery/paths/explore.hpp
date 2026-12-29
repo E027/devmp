@@ -6,7 +6,6 @@
 #include <functional>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "binary/address.hpp"
@@ -20,10 +19,6 @@
 #include "symbolic/expr/expr.hpp"
 
 namespace devmp::devirt::recovery {
-
-    /// @brief begins the error for code that is no function to replace: a piece of the entry of the VM, or something
-    ///        that needs the program around it, like main
-    inline constexpr std::string_view k_not_callable{ "not callable on its own: " };
 
     struct explore_options_t {
         std::vector< std::uint64_t > m_call_args{ }; ///< arguments that are no input. missing ones are zero

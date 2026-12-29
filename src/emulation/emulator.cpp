@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <format>
+#include <map>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -124,13 +125,16 @@ namespace devmp::emulation {
             return out;
         }
 
+        /// @param process see disturbed_t::m_process
         [[nodiscard]] disturbed_t disturbed_since(
-            const entry_state_t& entry, const c_machine& machine, const arch::c_register_set kept ) {
+            const entry_state_t& entry, const c_machine& machine, const arch::c_register_set kept, changed_t process ) {
             constexpr std::uint64_t k_direction_flag{ 0x400 };
 
             disturbed_t out{ .m_registers   = arch::c_register_set::every( ) - arch::k_win64.volatiles( ) - kept,
                              .m_direction   = ( machine.reg( e_register::flags ) & k_direction_flag ) != 0,
-                             .m_x87_control = machine.reg( e_register::x87_control ) };
+                             .m_x87_control = machine.reg( e_register::x87_control ),
+                             .m_mxcsr       = machine.reg( e_register::mxcsr ) & ~std::uint64_t{ arch::k_mxcsr_seen },
+                             .m_process     = std::move( process ) };
 
             const auto frame{ read_caller_frame( machine, entry.m_rsp ) };
 
@@ -139,6 +143,33 @@ namespace devmp::emulation {
                     out.m_frame.push_back( k_frame_begin + i * arch::k_word );
 
             return out;
+        }
+
+        /// @brief adds the bytes to @p out that are not what they were
+        /// @param was   what they were, from @p begin on
+        /// @param pages those written
+        void add_changed(
+            const c_machine&                           machine,
+            const std::span< const binary::c_address > pages,
+            const binary::c_address                    begin,
+            const std::span< const std::uint8_t >      was,
+            changed_t&                                 out ) {
+            for ( const auto page : pages ) {
+                const auto from{ std::max( page, begin ) };
+                const auto to{ std::min( page + k_page, begin + was.size( ) ) };
+
+                if ( from >= to )
+                    continue;
+
+                std::vector< std::uint8_t > now( to - from );
+
+                if ( !machine.read( from, now ) )
+                    throw std::runtime_error( "the emulator could not read its memory back" );
+
+                for ( std::size_t i{ }; i < now.size( ); ++i )
+                    if ( now[ i ] != was[ from - begin + i ] )
+                        out.emplace_back( from + i, now[ i ] );
+            }
         }
 
         /// @brief why @p run has stopped before its end
@@ -169,8 +200,9 @@ namespace devmp::emulation {
 
     std::uint64_t junk_t::number( const e_junk of, const std::uint64_t i ) const noexcept {
         const auto out{ m_zero ? 0 : c_random{ m_seed }.peek( std::to_underlying( of ) + i ) };
+        const auto is_other{ of == m_inverted_half && arch::k_win64.volatiles( ).has_xmm( i ) };
 
-        return m_inverted ? ~out : out;
+        return m_inverted != is_other ? ~out : out;
     }
 
     std::string difference( const disturbed_t& now, const disturbed_t& was ) {
@@ -184,6 +216,17 @@ namespace devmp::emulation {
 
         if ( now.m_x87_control != was.m_x87_control )
             return "it leaves another x87 control word";
+
+        if ( now.m_mxcsr != was.m_mxcsr )
+            return std::format( "it leaves {:#x} in mxcsr, the protected one {:#x}", now.m_mxcsr, was.m_mxcsr );
+
+        if ( now.m_process != was.m_process ) {
+            const auto [ here, there ]{ std::ranges::mismatch( now.m_process, was.m_process ) };
+
+            return std::format(
+                "it leaves something else in the memory of its process, at {:#x}",
+                here != now.m_process.end( ) ? here->first : there->first );
+        }
 
         const auto extra{ std::ranges::find_if( now.m_frame, [ & ]( const std::uint64_t at ) {
             return !std::ranges::contains( was.m_frame, at );
@@ -268,63 +311,71 @@ namespace devmp::emulation {
     }
 
     void c_emulator::map_process_memory( ) {
-        bool has_teb{ };
         bool has_shared_data{ };
 
         for ( const auto& region : m_image.process_memory( ) ) {
             const auto address{ region.m_address };
             const auto size{ page_up( region.m_bytes.size( ) ) };
-            const auto is_teb{ address == k_teb };
             const auto is_shared_data{ address == k_shared_data };
 
-            if ( !is_teb ) {
-                if ( address != address.align_down( k_page )
-                     || binary::overlaps( m_image.base( ), page_up( m_image.size( ) ), address, size ) )
-                    throw std::runtime_error(
-                        std::format( "process memory at 0x{:X} is not page aligned or overlaps the image", address ) );
+            if ( address == k_teb )
+                continue;
 
-                if ( meets_fixed( address, size ) )
-                    throw std::runtime_error(
-                        std::format( "process memory at 0x{:X} overlaps the emulator's fixed regions", address ) );
-            }
+            if ( address != address.align_down( k_page )
+                 || binary::overlaps( m_image.base( ), page_up( m_image.size( ) ), address, size ) )
+                throw std::runtime_error(
+                    std::format( "process memory at 0x{:X} is not page aligned or overlaps the image", address ) );
 
-            has_teb |= is_teb;
+            if ( meets_fixed( address, size ) )
+                throw std::runtime_error(
+                    std::format( "process memory at 0x{:X} overlaps the emulator's fixed regions", address ) );
+
             has_shared_data |= is_shared_data;
 
             require(
                 m_machine.map( address, region.m_bytes, is_shared_data ? k_read : k_data ), "map the process memory" );
         }
 
-        if ( !has_teb )
-            require( m_machine.map( k_teb, k_page, k_data ), "map the TEB" );
-
         if ( !has_shared_data )
             require( m_machine.map( k_shared_data, any_shared_data( ), k_read ), "map the system's data" );
 
-        // this much is read by code of compilers, like stack probes
-        require(
-            m_machine.put( k_teb + k_teb_stack_base, stack_base( ) + stack_size( ) )
-                && m_machine.put( k_teb + k_teb_stack_limit, stack_base( ) )
-                && m_machine.put( k_teb + k_teb_self, k_teb )
-                && ( m_image.thread_memory( ) == nullptr
-                     || m_machine.put( k_teb + k_teb_thread_variables, k_thread_table ) ),
-            "write the TEB" );
+        m_thread_block = thread_block( );
 
-        if ( is_elsewhere( m_mode ) )
-            write_other_thread( );
+        require( m_machine.map( k_teb, m_thread_block, k_data ), "map the TEB" );
 
         m_machine.set( e_register::gs_base, k_teb );
     }
 
-    void c_emulator::write_other_thread( ) {
-        constexpr std::array k_addresses{ k_teb_stack_base, k_teb_stack_limit, k_teb_self, k_teb_thread_variables,
-                                          k_teb_peb };
-        const c_random       numbers{ k_teb.value( ) };
+    std::vector< std::uint8_t > c_emulator::thread_block( ) const {
+        const auto& process{ m_image.process_memory( ) };
+        const auto  left{ std::ranges::find( process, k_teb, &process_region_t::m_address ) };
+
+        auto out{ left != process.end( ) ? left->m_bytes : std::vector< std::uint8_t >( k_page ) };
+
+        // these are read by code of compilers, like stack probes
+        std::map< std::uint64_t, binary::c_address > addresses{ { k_teb_stack_base, stack_base( ) + stack_size( ) },
+                                                                { k_teb_stack_limit, stack_base( ) },
+                                                                { k_teb_self, k_teb } };
+
+        if ( m_image.thread_memory( ) != nullptr )
+            addresses.emplace( k_teb_thread_variables, k_thread_table );
+
+        for ( const auto& [ at, address ] : addresses )
+            require( binary::write( std::span{ out }, at, address.value( ) ), "write the TEB" );
+
+        if ( !is_elsewhere( m_mode ) )
+            return out;
+
+        // another thread has other numbers there
+        const c_random numbers{ k_teb.value( ) };
 
         for ( std::uint64_t at{ }; at < k_page; at += arch::k_word )
-            if ( !std::ranges::contains( k_addresses, at )
-                 && m_machine.get< std::uint64_t >( k_teb + at ).value_or( 0 ) == 0 )
-                require( m_machine.put( k_teb + at, numbers.peek( at ) ), "write the TEB" );
+            if ( at != k_teb_thread_variables
+                 && at != k_teb_peb
+                 && binary::read_number( out, at, arch::k_word ).value_or( 0 ) == 0 )
+                require( binary::write( std::span{ out }, at, numbers.peek( at ) ), "write the TEB" );
+
+        return out;
     }
 
     std::expected< call_result_t, std::string > c_emulator::call(
@@ -354,36 +405,31 @@ namespace devmp::emulation {
         return binary::read_number( bytes, 0, size );
     }
 
-    void c_emulator::add_changed(
-        const binary::c_address begin, const std::span< const std::uint8_t > was, changed_t& out ) const {
-        for ( const auto page : m_machine.written_pages( ) ) {
-            const auto from{ std::max( page, begin ) };
-            const auto to{ std::min( page + k_page, begin + was.size( ) ) };
-
-            if ( from >= to )
-                continue;
-
-            std::vector< std::uint8_t > now( to - from );
-
-            require( m_machine.read( from, now ), "read the image back" );
-
-            for ( std::size_t i{ }; i < now.size( ); ++i )
-                if ( now[ i ] != was[ from - begin + i ] )
-                    out.emplace_back( from + i, now[ i ] );
-        }
-    }
-
-    c_emulator::changed_t c_emulator::changed_data( ) const {
+    changed_t c_emulator::changed_data( ) const {
         changed_t  out{ };
         const auto mapped{ m_image.mapped( ) };
+        const auto pages{ m_machine.written_pages( ) };
 
-        add_changed( m_image.base( ), m_image.headers( ), out );
+        add_changed( m_machine, pages, m_image.base( ), m_image.headers( ), out );
 
         for ( const auto& s : m_image.sections( ) )
             if ( const auto at{ s.m_rva.value( ) }; s.variable( ) && at < mapped.size( ) )
                 add_changed(
-                    m_image.address_of( s.m_rva ),
+                    m_machine, pages, m_image.address_of( s.m_rva ),
                     mapped.subspan( at, std::min< std::size_t >( s.m_virtual_size, mapped.size( ) - at ) ), out );
+
+        return out;
+    }
+
+    changed_t c_emulator::changed_process( ) const {
+        changed_t  out{ };
+        const auto pages{ m_machine.written_pages( ) };
+
+        add_changed( m_machine, pages, k_teb, m_thread_block, out );
+
+        for ( const auto& region : m_image.process_memory( ) )
+            if ( region.m_address != k_teb )
+                add_changed( m_machine, pages, region.m_address, region.m_bytes, out );
 
         return out;
     }
@@ -480,6 +526,7 @@ namespace devmp::emulation {
         // back what pushfq gave it
         m_machine.set( e_register::flags, arch::k_user_flags );
         m_machine.set( e_register::x87_control, arch::k_x87_control );
+        m_machine.set( e_register::mxcsr, arch::k_mxcsr );
 
         if ( !m_junk.empty( ) )
             write_junk( arch::k_win64.volatiles( ), m_junk );
@@ -602,7 +649,7 @@ namespace devmp::emulation {
 
             // whoever catches the exception relies on what is its own
             if ( result.m_lets_out )
-                result.m_disturbed = disturbed_since( entry, m_machine, kept );
+                result.m_disturbed = disturbed_since( entry, m_machine, kept, changed_process( ) );
 
             return failed( "it is left by an exception, or by a function that does not come back" );
         }
@@ -622,7 +669,8 @@ namespace devmp::emulation {
         take_results( result, after );
 
         result.m_kept      = kept & arch::k_win64.volatiles( );
-        result.m_disturbed = disturbed_since( entry, m_machine, kept );
+        result.m_unset     = unset_xmms( );
+        result.m_disturbed = disturbed_since( entry, m_machine, kept, changed_process( ) );
 
         for ( std::size_t at{ }; at < scratch.size( ); at += k_scratch_stride )
             if ( !m_machine.read( k_scratch + at, scratch.subspan( at, mapped_from( at, scratch.size( ) ) ) ) )

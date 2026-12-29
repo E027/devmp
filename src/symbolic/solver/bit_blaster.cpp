@@ -5,7 +5,6 @@
 #include <ranges>
 #include <utility>
 
-#include "symbolic/expr/compiled.hpp"
 #include "symbolic/expr/walk.hpp"
 #include "symbolic/solver/statistics.hpp"
 
@@ -49,11 +48,16 @@ namespace devmp::symbolic::solver {
 
     } // namespace
 
-    c_bit_blaster::c_bit_blaster( const c_arena& arena, symbols_t symbols, const std::size_t max_nodes )
+    c_bit_blaster::c_bit_blaster(
+        const c_arena&                    arena,
+        symbols_t                         symbols,
+        const std::size_t                 max_nodes,
+        std::shared_ptr< c_table_values > table_values )
         : m_arena{ arena },
           m_symbols{ std::move( symbols ) },
           m_bdd{ max_nodes },
-          m_tables{ arena, m_bdd, variable( 0, 64 ) } {}
+          m_tables{ arena, m_bdd, variable( 0, 64 ) },
+          m_table_values{ table_values ? std::move( table_values ) : std::make_shared< c_table_values >( arena ) } {}
 
     std::optional< bits_t > c_bit_blaster::blast( const id_t id ) {
         if ( id == k_none )
@@ -146,22 +150,11 @@ namespace devmp::symbolic::solver {
         if ( const auto& address{ m_done.at( m_arena.at( load ).m_a ) }; is_new && address )
             entries = m_tables.entries( *address );
 
-        if ( !entries || entries->empty( ) )
+        if ( !entries || entries->m_addresses.empty( ) )
             return false;
 
-        const auto       size{ m_arena.at( load ).m_width };
-        const c_compiled code{ m_arena, std::array{ id }, std::array{ load } };
-        values_t         read( 1 );
-        values_t         values{ };
-        values_t         results{ };
-
-        for ( const auto& e : *entries ) {
-            read.front( ) = m_arena.read_constant( e.m_address, size );
-            code.run( read, { }, values );
-            results.push_back( code.root( 0, values ) );
-        }
-
-        auto bits{ m_tables.by_entry( *entries, results, bits_in( m_arena.at( id ).m_width ) ) };
+        const auto& values{ m_table_values->of( id, load, entries->m_addresses ) };
+        auto        bits{ m_tables.by_entry( *entries, values, bits_in( m_arena.at( id ).m_width ) ) };
 
         return bits && m_done.emplace( id, std::move( bits ) ).second;
     }

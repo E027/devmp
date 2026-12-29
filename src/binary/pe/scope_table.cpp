@@ -257,6 +257,21 @@ namespace devmp::binary::pe {
         return out;
     }
 
+    std::vector< c_rva > c_scope_table::places_in_code( ) const {
+        std::vector< c_rva > out{ };
+
+        for ( const auto& s : m_scopes ) {
+            out.append_range( std::array{ s.m_begin, s.m_finally.m_code } );
+
+            for ( const auto& by : s.m_catches )
+                out.append_range( std::array{ by.m_code, by.m_filter } );
+        }
+
+        std::erase( out, c_rva{ } );
+
+        return out;
+    }
+
     bool c_scope_table::catches_in( const c_rva begin, const c_rva end ) const {
         const auto is_inside{ [ begin, end ]( const c_rva at ) { return at > begin && at < end; } };
 

@@ -120,8 +120,9 @@ namespace devmp::devirt::judge {
             const auto answer{ real.m_kept.has_gpr( arch::k_win64.result( ) )
                                || ( mine.m_rax == real.m_rax && mine.m_rax == *model.m_value ) };
 
+            // new code leaves everything alone that belongs to its caller
             if ( real.m_returned && mine.m_returned && mine.m_inside && answer && page && variables )
-                return { };
+                return emulation::difference( emulation::disturbed_t{ }, real.m_disturbed );
 
             const auto* const ends{ real.m_called_out ? "calls out" : "faults" };
 

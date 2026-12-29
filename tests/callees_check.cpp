@@ -1217,6 +1217,18 @@ namespace devmp::tests {
                 vectors_of( after( masked, whole_0 ) ) == ( c_register_set::xmm( 0 ) | c_register_set::xmm( 1 ) ) );
             expect_true( "a lower half twice", vectors_of( after( doubled, whole_0 ) ).empty( ) );
 
+            // shufps xmm0, xmm0, by; movups [ rcx ], xmm0; ret
+            const auto shuffled{
+                [ & ]( const std::uint8_t by ) { return vectors_of( after( { 0x0F, 0xC6, 0xC0, by }, whole_0 ) ); } };
+
+            expect_true( "its first number everywhere", shuffled( 0x00 ).empty( ) );
+            expect_true( "its third one", shuffled( 0x02 ) == c_register_set::xmm( 0 ) );
+
+            // movhlps xmm1, xmm0; movsd [ rcx ], xmm1; ret
+            expect_true(
+                "the upper half moved down",
+                vectors_of( { 0x0F, 0x12, 0xC8, 0xF2, 0x0F, 0x11, 0x09, 0xC3 } ) == c_register_set::xmm( 0 ) );
+
             // test ecx, ecx; jne copies; stores: movups [ rcx ], xmm6; ret; copies: movapd xmm6, xmm0; jmp stores
             expect_true(
                 "a copy on the path looked at last",
@@ -1247,6 +1259,65 @@ namespace devmp::tests {
             expect_true( "a copy passed on, used whole", passing( { }, whole_1 ) == c_register_set::xmm( 0 ) );
             expect_true( "a copy passed on, its half used", passing( { }, half_1 ).empty( ) );
             expect_true( "what is there after a call is an answer", passing( store, half_1 ).empty( ) );
+        }
+
+        /// @brief whether the caller of the function uses all of xmm0, with @p after behind the call
+        /// @param second another function, at k_report
+        [[nodiscard]] bool gives_vector( const bytes_t& after, const bytes_t& second = { 0xC3 } ) {
+            bytes_t text{ 0xC3 };
+
+            text.resize( k_report - k_text, 0xCC );
+            text.append_range( second );
+
+            const auto image{ emulation::c_program::load( called( text, after ) ) };
+
+            expect_equal( "the program loads", image ? "" : image.error( ), "" );
+
+            return image && devirt::vmprotect::c_callees{ *image }.gives_vector( image->address_of( k_function ) );
+        }
+
+        void check_given_vectors( ) {
+            // movsd [ rsp + 20h ], xmm0; ret
+            expect_true( "a number is stored", !gives_vector( { 0xF2, 0x0F, 0x11, 0x44, 0x24, 0x20, 0xC3 } ) );
+            // movups [ rsp + 20h ], xmm0; ret
+            expect_true( "a vector is stored", gives_vector( { 0x0F, 0x11, 0x44, 0x24, 0x20, 0xC3 } ) );
+            // xorps xmm0, xmm0; movups [ rsp + 20h ], xmm0; ret
+            expect_true(
+                "another one is stored", !gives_vector( { 0x0F, 0x57, 0xC0, 0x0F, 0x11, 0x44, 0x24, 0x20, 0xC3 } ) );
+            // movaps xmm6, xmm0; mulsd xmm6, xmm6; ret
+            expect_true( "a copy is multiplied", !gives_vector( { 0x0F, 0x28, 0xF0, 0xF2, 0x0F, 0x59, 0xF6, 0xC3 } ) );
+            // movaps xmm6, xmm0; mulps xmm6, xmm6; ret
+            expect_true( "with four numbers", gives_vector( { 0x0F, 0x28, 0xF0, 0x0F, 0x59, 0xF6, 0xC3 } ) );
+            // shufps xmm0, xmm0, 0; movups [ rcx ], xmm0; ret
+            expect_true(
+                "a number is put everywhere", !gives_vector( { 0x0F, 0xC6, 0xC0, 0x00, 0x0F, 0x11, 0x01, 0xC3 } ) );
+            // movss xmm0, xmm1; movups [ rcx ], xmm0; ret
+            expect_true(
+                "one element is replaced", gives_vector( { 0xF3, 0x0F, 0x10, 0xC1, 0x0F, 0x11, 0x01, 0xC3 } ) );
+
+            // vmulsd xmm3, xmm0, xmm0; ret
+            expect_true( "a number is multiplied, avx", !gives_vector( { 0xC5, 0xFB, 0x59, 0xD8, 0xC3 } ) );
+            // vmulsd xmm3, xmm0, xmm0; vmovups [ rcx ], xmm3; ret
+            expect_true(
+                "and the rest of the product stored too",
+                gives_vector( { 0xC5, 0xFB, 0x59, 0xD8, 0xC5, 0xF8, 0x11, 0x19, 0xC3 } ) );
+            // vucomisd xmm0, xmm1; ret
+            expect_true( "it is compared, avx", !gives_vector( { 0xC5, 0xF9, 0x2E, 0xC1, 0xC3 } ) );
+            // vfmadd231sd xmm0, xmm1, xmm2; ret
+            expect_true( "something is added, fma", !gives_vector( { 0xC4, 0xE2, 0xF1, 0xB9, 0xC2, 0xC3 } ) );
+            // vunpckhpd xmm1, xmm0, xmm0; ret
+            expect_true( "its upper half is moved down, avx", gives_vector( { 0xC5, 0xF9, 0x15, 0xC8, 0xC3 } ) );
+            // vmovhlps xmm1, xmm0, xmm0; ret
+            expect_true( "in the other way", gives_vector( { 0xC5, 0xF8, 0x12, 0xC8, 0xC3 } ) );
+
+            bytes_t passes{ 0xE8, 0, 0, 0, 0, 0xC3 }; // call second; ret
+
+            put( passes, 1, k_report - ( k_caller + 10 ) );
+
+            // movups [ rcx ], xmm0; ret / movsd [ rcx ], xmm0; ret
+            expect_true( "it is passed on and used whole", gives_vector( passes, { 0x0F, 0x11, 0x01, 0xC3 } ) );
+            expect_true(
+                "it is passed on and its half used", !gives_vector( passes, { 0xF2, 0x0F, 0x11, 0x01, 0xC3 } ) );
         }
 
         void check_vectors( ) {
@@ -1536,6 +1607,7 @@ namespace devmp::tests {
         check_no_return_beside_the_vm( );
         check_vectors( );
         check_copied_vectors( );
+        check_given_vectors( );
 
         return summary( );
     }

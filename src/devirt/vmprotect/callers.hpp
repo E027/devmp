@@ -33,11 +33,24 @@ namespace devmp::devirt::vmprotect {
         ///       count
         [[nodiscard]] e_result result_taken( binary::c_rva rva ) const;
 
-        /// @brief whether a caller of @p rva, or of a function that ends in a jump to it, reads the register of a
-        ///        second result behind the call, see c_calling_convention::second_result
+        /// @brief whether a caller of @p rva, or of a function that ends in a jump to it, reads @p reg behind the call
+        ///        without having written it. so it is another result, like the one in
+        ///        c_calling_convention::second_result
         /// @note it may also be a value of the caller, kept over the call of a function known to leave it alone, see
         ///       kept_by
-        [[nodiscard]] bool second_taken( binary::c_rva rva ) const;
+        [[nodiscard]] bool is_read_behind( binary::c_rva rva, arch::c_register_set reg ) const;
+
+        /// @brief the xmm register besides xmm0 that a function returns something in, if @p rva is one that does. rustc
+        ///        returns two numbers like that, and __vectorcall up to four vectors
+        /// @param kept registers that it does not change
+        [[nodiscard]] std::optional< std::size_t > other_xmm_result(
+            binary::c_rva rva, arch::c_register_set kept ) const;
+
+        /// @brief the places where @p rva, or a function that ends in a jump to it, returns to in the program's code
+        [[nodiscard]] std::vector< binary::c_rva > places_behind( binary::c_rva rva ) const;
+
+        /// @brief whether the function at @p rva itself reads its argument @p reg. storing it does not count
+        [[nodiscard]] bool takes( binary::c_rva rva, arch::c_register_set reg ) const;
 
         /// @brief whether the compiler of the program returns second results at all: more functions have callers that
         ///        read one than there would be by chance. any function may have one then, even if no caller shows it
@@ -81,9 +94,6 @@ namespace devmp::devirt::vmprotect {
 
         /// @brief whether the code at @p rva reads @p reg before writing it, or the first function it calls does
         [[nodiscard]] bool reads( binary::c_rva rva, arch::c_register_set reg ) const;
-
-        /// @brief whether the function at @p rva itself reads its argument @p reg. storing it does not count
-        [[nodiscard]] bool takes( binary::c_rva rva, arch::c_register_set reg ) const;
 
         /// @brief the places @p i at @p at goes on to, none behind a call or a return
         [[nodiscard]] static std::vector< binary::c_rva > after( const arch::x64::instruction_t& i, binary::c_rva at );

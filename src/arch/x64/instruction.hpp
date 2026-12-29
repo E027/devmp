@@ -283,7 +283,6 @@ namespace devmp::arch::x64 {
         std::int64_t   m_displacement{ }; ///< memory: counted from the next instruction if rip_relative( )
         std::int64_t   m_immediate{ };    ///< immediate
         bool           m_is_relative{ };  ///< immediate: the distance of a branch from the next instruction
-        bool           m_is_read{ };      ///< its old value matters, it is not just overwritten
 
         [[nodiscard]] constexpr std::uint8_t bytes( ) const noexcept {
             return static_cast< std::uint8_t >( m_size / 8 );
@@ -343,8 +342,9 @@ namespace devmp::arch::x64 {
         /// later extensions up to 128 bits, and for cpuid and xgetbv
         bool m_computes{ };
 
-        /// only with m_computes: the upper half of the one xmm register it writes stays, as after scalar arithmetic
-        bool m_keeps_upper_half{ };
+        /// only with m_computes: the register whose upper half the result has, if it is just passed on. for scalar
+        /// arithmetic that is the register it writes, the rest of which stays, and in the VEX form the first source
+        c_register_set m_upper_half_of{ };
 
         bool m_undefined{ }; ///< ud0, ud1 or ud2
 
@@ -356,9 +356,21 @@ namespace devmp::arch::x64 {
         field_t m_relative{ };
 
         /// @brief registers whose old value matters, implicit ones and those of an address included, and the target of
-        ///        a conditional write
+        ///        a conditional write. one of which only the upper half stays is not in it, see m_upper_half_of
         c_register_set m_reads{ };
+
+        /// @brief the xmm registers whose upper half matters too, not only the lower one. if all that happens to it is
+        ///        that it is passed on, see m_upper_half_of
+        c_register_set m_reads_upper{ };
         writes_t       m_writes{ };
+
+        /// @brief whether the fields say all that it reads and writes. they do not for a system call, for example
+        [[nodiscard]] constexpr bool is_known( ) const noexcept {
+            return m_mnemonic != e_mnemonic::other
+                || m_vector != e_vector_op::none
+                || m_x87 != e_x87::none
+                || m_computes;
+        }
 
         [[nodiscard]] constexpr std::span< const operand_t > operands( ) const noexcept {
             return std::span{ m_operands }.first( m_operand_count );

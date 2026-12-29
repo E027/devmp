@@ -25,6 +25,7 @@
 #include "devirt/recovery/paths/call_inputs.hpp"
 #include "devirt/vmprotect/callees.hpp"
 #include "devirt/vmprotect/discover.hpp"
+#include "devirt/vmprotect/exceptions.hpp"
 #include "devirt/vmprotect/native_code.hpp"
 #include "diagnostics/journal.hpp"
 #include "emulation/emulator.hpp"
@@ -259,7 +260,7 @@ namespace devmp::tests {
             const auto code{ devirt::code_of( file, *out.m_image, explorer, oracles, { }, function, log ) };
 
             if ( !code ) {
-                out.m_why = code.error( );
+                out.m_why = code.error( ).m_why;
                 return out;
             }
 
@@ -635,6 +636,16 @@ namespace devmp::tests {
             return devirt::judge::watch_calls( image, old_code, k_function, inputs );
         }
 
+        /// @brief how the function in @p other differs from the @p known runs of the one in @p image
+        [[nodiscard]] std::string difference(
+            const emulation::c_program&                      image,
+            const emulation::c_program&                      other,
+            const std::vector< devirt::judge::known_run_t >& known ) {
+            emulation::c_emulator_pool new_code{ other, 1, emulation::e_call_mode::record_elsewhere };
+
+            return devirt::judge::difference_in_calls( image, other, new_code, k_function, known );
+        }
+
         void check_filters( ) {
             const auto image_of{ []( const std::uint32_t filter ) {
                 return emulation::c_program::load( excepting( trying( k_reads, { filter } ) ) );
@@ -649,12 +660,7 @@ namespace devmp::tests {
 
                 const auto known{ known_runs( *one ) };
 
-                if ( known.size( ) != 2 )
-                    return "no runs";
-
-                emulation::c_emulator_pool new_code{ *other, 1, emulation::e_call_mode::record_elsewhere };
-
-                return devirt::judge::difference_in_calls( *one, *other, new_code, k_function, known );
+                return known.size( ) == 2 ? difference( *one, *other, known ) : "no runs";
             } };
 
             // the last on the same emulator, and nothing fails
@@ -710,6 +716,52 @@ namespace devmp::tests {
 
             expect_true( "the file is right", left( made.m_rebuilt.m_filters ).empty( ) );
             expect_true( "a filter that is not in the list", !left( { } ).empty( ) );
+        }
+
+        /// @brief tables of scopes name what exceptions run, in the VM too
+        void check_named( ) {
+            auto code{ trying( k_reads, { k_vm_filter } ) };
+
+            const auto goes_on{ code.m_scopes.front( ).back( ) };
+
+            code.m_scopes.push_back( { 4, 6, k_other_filter, 0 } ); // a __finally
+
+            const auto image{ *emulation::c_program::load( excepting( code ) ) };
+
+            const auto* const listed{ image.pe( ).function_at( c_rva{ k_vm_code } ) };
+
+            const auto named{ devirt::vmprotect::named_by_tables_of( image, *listed ) };
+
+            for ( const auto at : { k_vm_filter, k_other_filter, k_vm_code + goes_on } )
+                expect_true( std::format( "{:x} is named", at ), std::ranges::contains( named, c_rva{ at } ) );
+        }
+
+        /// @brief the second read of a number fails. for code that reads it only once this run says nothing
+        void check_read_once( ) {
+            const auto image_of{
+                []( const code_t& code ) { return *emulation::c_program::load( excepting( code ) ); } };
+
+            auto twice{ k_reads };
+            auto input{ with_pointers( ) };
+
+            twice.append_range( k_reads );
+            input.m_given.m_fails = { .m_address = k_page, .m_same = 1 };
+
+            const auto                 image{ image_of( trying( twice, { k_always } ) ) };
+            emulation::c_emulator_pool old_code{ image, 1, emulation::e_call_mode::record };
+            const auto known{ devirt::judge::watch_calls( image, old_code, k_function, { &input, 1 } ) };
+
+            const auto once{ image_of( trying( k_reads, { k_always } ) ) };
+            const auto by_filter{ image_of( trying( twice, { k_filter } ) ) };
+            auto       first_only{ trying( twice, { k_always } ) };
+
+            first_only.m_scopes.front( )[ 1 ] = 6; // the second read is there
+
+            expect_true( "the second read fails", known.size( ) == 1 && known.front( ).m_seen.m_handled );
+            expect_equal( "read once", difference( image, once, known ), "" );
+            expect_equal( "read twice", difference( image, image, known ), "" );
+            expect_true( "with another handler", !difference( image, by_filter, known ).empty( ) );
+            expect_true( "with one for the first read", !difference( image, image_of( first_only ), known ).empty( ) );
         }
 
         /// @brief a loop with a __try round each of its reads: what lives through it is not in registers an exception
@@ -772,6 +824,8 @@ namespace devmp::tests {
         check_filter_behind( );
         check_paths_in_the_vm( );
         check_filters( );
+        check_named( );
+        check_read_once( );
         check_loop( );
 
         return summary( );

@@ -52,6 +52,12 @@ namespace devmp::devirt::replay {
         m_found.describe( std::format( "at rva 0x{:x} it uses the x87 stack", m_rva ) );
     }
 
+    void c_run_check::goes_beyond( ) {
+        ++m_found.m_beyond;
+
+        m_found.describe( std::format( "at rva 0x{:x} it does something that is not modelled", m_rva ) );
+    }
+
     void c_run_check::stored_byte(
         const binary::c_address at, const arch::x64::byte_cell_t& cell, const emulation::access_t& access ) {
         // the value of a wide access is not recorded

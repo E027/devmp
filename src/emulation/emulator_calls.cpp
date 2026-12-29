@@ -231,8 +231,27 @@ namespace devmp::emulation {
                 m_machine.set_gpr( i, junk.number( e_junk::gpr, i ) );
 
         for ( std::size_t i{ }; i < arch::k_xmm_count; ++i )
-            if ( set.has_xmm( i ) )
-                m_machine.set_xmm( i, junk.xmm( i ) );
+            if ( set.has_xmm( i ) ) {
+                const auto numbers{ junk.xmm( i ) };
+
+                m_machine.set_xmm( i, numbers );
+
+                m_xmm_junk[ i ] = numbers.front( );
+            }
+    }
+
+    arch::c_register_set c_emulator::unset_xmms( ) const {
+        arch::c_register_set out{ };
+
+        // 0 is what a program puts into registers itself
+        if ( m_junk.empty( ) || m_junk.m_zero )
+            return out;
+
+        for ( std::size_t k{ }; k < arch::c_calling_convention::k_registers; ++k )
+            if ( m_machine.xmm( k ).front( ) == m_xmm_junk[ k ] )
+                out |= arch::c_register_set::xmm( k );
+
+        return out;
     }
 
     void c_emulator::leave_junk( const binary::c_address rsp, const arch::c_register_set kept ) {
@@ -240,11 +259,11 @@ namespace devmp::emulation {
             return;
 
         leave_junk_in_registers( kept );
-        leave_junk_in_home( rsp, left_junk( ) );
+        leave_junk_in_home( rsp, m_junk.left_by_calls( ) );
     }
 
     void c_emulator::leave_junk_in_registers( const arch::c_register_set kept ) {
-        const auto junk{ left_junk( ) };
+        const auto junk{ m_junk.left_by_calls( ) };
 
         write_junk( arch::k_win64.volatiles( ) - kept, junk );
 
@@ -316,6 +335,8 @@ namespace devmp::emulation {
 
         for ( std::size_t k{ }; k < out.m_xmms.size( ); ++k )
             out.m_xmms[ k ] = m_machine.xmm( k );
+
+        out.m_unset = unset_xmms( );
 
         auto passed{ max_passed( out.m_rsp, out.m_arguments ) };
 

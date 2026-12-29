@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <ranges>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -68,6 +69,7 @@ namespace devmp::devirt::recovery::blocks {
 
                 c_effect_tree out{ std::move( m_out ), std::move( m_heads ) };
 
+                settle_argument( out );
                 replace_chosen( out );
 
                 return out;
@@ -237,14 +239,57 @@ namespace devmp::devirt::recovery::blocks {
                 return at->second;
             }
 
-            /// @brief what the function leaves in xmm0 when it returns with @p state. k_none if it has not touched it
+            /// @brief what the function leaves in xmm0 when it returns with @p state
             [[nodiscard]] model::vector_t xmm0_of( const state_t& state ) {
                 auto out{ model::k_no_vector };
 
                 for ( std::size_t half{ }; half < out.size( ); ++half )
-                    if ( const auto v{ m_parts.value_at( state, { location_t::e_where::xmm, half, k_word } ) };
-                         v != m_arena.symbol( model::xmm_name( 0, half ), k_word ) )
-                        out[ half ] = v;
+                    out[ half ] = given( m_parts.value_at( state, { location_t::e_where::xmm, half, k_word } ) );
+
+                return out;
+            }
+
+            /// @brief finishes the ends of @p tree that the function comes to with its first argument in xmm0. it is
+            ///        still there if nothing was called, otherwise it was put back and is a result like any other
+            void settle_argument( c_effect_tree& tree ) const {
+                const auto argument{ m_arena.symbol( model::xmm_name( 0, 0 ), k_word ) };
+
+                for ( auto&& [ node, is_behind_call ] : std::views::zip( tree.nodes( ), nodes_behind_calls( tree ) ) )
+                    if ( node.m_xmm0.front( ) == argument ) {
+                        // the new code puts only the lower half back
+                        if ( is_behind_call )
+                            node.m_kept = node.m_kept - arch::c_register_set::xmm( 0 );
+                        else
+                            node.m_xmm0.front( ) = k_none;
+                    }
+            }
+
+            /// @brief for every node of @p tree whether some way there has a call
+            [[nodiscard]] static std::vector< bool > nodes_behind_calls( const c_effect_tree& tree ) {
+                const auto&         nodes{ tree.nodes( ) };
+                std::vector< bool > out( nodes.size( ) );
+
+                const auto is_call{ []( const out_t& n ) {
+                    return n.m_kind == out_t::e_kind::effect && n.m_effect.m_kind == model::effect_t::e_kind::call;
+                } };
+
+                // parents come first, but a jump may go back
+                for ( auto is_new{ true }; is_new; ) {
+                    is_new = false;
+
+                    for ( std::size_t n{ }; n < nodes.size( ); ++n ) {
+                        const auto& at{ nodes[ n ] };
+
+                        if ( at.m_parent != c_effect_tree::k_nowhere )
+                            out[ n ] = out[ at.m_parent ] || is_call( nodes[ at.m_parent ] );
+
+                        if ( at.m_kind != out_t::e_kind::jump || !out[ n ] )
+                            continue;
+
+                        if ( const auto to{ tree.heads( )[ at.m_head ].m_first }; !out[ to ] )
+                            out[ to ] = is_new = true;
+                    }
+                }
 
                 return out;
             }

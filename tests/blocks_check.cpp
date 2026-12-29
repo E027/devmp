@@ -66,6 +66,19 @@ namespace devmp::tests {
             return code;
         }
 
+        /// @brief a loop that pushes a word each time
+        void check_pushes( ) {
+            // mov r8, rsp; and edx, most; again: push rcx; sub edx, 1; jns again; mov eax, [ rsp ]; mov rsp, r8; ret
+            const auto pushes{ []( const std::uint8_t most ) -> bytes_t {
+                return { 0x4C, 0x8B, 0xC4, 0x83, 0xE2, most, 0x51, 0x83, 0xEA, 0x01,
+                         0x79, 0xFA, 0x8B, 0x04, 0x24, 0x49, 0x8B, 0xE0, 0xC3 };
+            } };
+
+            check(
+                { { "four words at most", pushes( 3 ) },
+                  { "as many as the caller says", pushes( 0xFF ), 0, "it goes down its stack" } } );
+        }
+
         /// @brief branches, joins and loops
         void check_paths( ) {
             check(
@@ -721,8 +734,8 @@ namespace devmp::tests {
 
             expect_equal( "a number computed in half a register", tried_in( takes_a_quotient ).m_why, "" );
 
-            // again: sub ecx, 1; jns more; mov eax, edx; ret; more: jmp again
-            bytes_t round{ 0x83, 0xE9, 0x01, 0x79, 0x03, 0x8B, 0xC2, 0xC3 };
+            // again: sub cl, 1; jns more; mov eax, edx; ret; more: jmp again
+            bytes_t round{ 0x80, 0xE9, 0x01, 0x79, 0x03, 0x8B, 0xC2, 0xC3 };
 
             to( round, { 0xE9 }, k_text );
 
@@ -957,7 +970,7 @@ namespace devmp::tests {
                 diagnostics::c_journal log{ };
 
                 const auto lifted{ devirt::recovery::blocks::lift( *image, k_function, nullptr, log ) };
-                const auto why{ lifted ? std::string{ } : lifted.error( ) };
+                const auto why{ lifted ? std::string{ } : lifted.error( ).m_why };
 
                 expect_true(
                     "an address below the frame given away: " + why,
@@ -1057,7 +1070,7 @@ namespace devmp::tests {
 
             const auto lifted{ devirt::recovery::blocks::lift( *image, k_function, nullptr, log ) };
 
-            expect_equal( "a fast fail: recovered", lifted ? "" : lifted.error( ), "" );
+            expect_equal( "a fast fail: recovered", lifted ? "" : lifted.error( ).m_why, "" );
 
             if ( !lifted )
                 return;
@@ -1391,20 +1404,25 @@ namespace devmp::tests {
             }
         }
 
-        /// @brief a call of an imported function that takes whole vectors by its name is refused, because it is not
-        ///        known how many
-        void check_vectorcall( ) {
-            const std::string_view plain_name{ "MulDiv" };
+        /// @brief imported functions the new code cannot call: one that takes whole vectors by its name, nobody knows
+        ///        how many, and setjmp, which comes back
+        void check_calls_refused( ) {
+            constexpr std::string_view k_name{ "MulDiv" };
 
-            for ( const std::string_view name : { plain_name, std::string_view{ "Mul@@8" } } ) {
+            for ( const auto& [ name, reason ] : {
+                      std::pair{ k_name, "" },
+                      std::pair{ std::string_view{ "Mul@@8" }, "Mul@@8, which takes whole vectors" },
+                      std::pair{ std::string_view{ "setjmp" }, "setjmp, which comes back a second time" },
+                  } ) {
                 auto       file{ called( around( { }, 0, { } ) ) };
-                const auto at{ std::ranges::search( file, plain_name ) };
+                const auto at{ std::ranges::search( file, k_name ) };
 
                 std::ranges::copy( name, at.begin( ) );
 
                 const auto why{ tried_in( file ).m_why };
 
-                expect_true( std::string{ name }, why.contains( "whole vectors" ) == ( name != plain_name ) );
+                expect_true( std::format( "{}: {}", name, why ), why.empty( ) == ( name == k_name ) );
+                expect_true( std::format( "{}: the reason", name ), why.contains( reason ) );
             }
         }
 
@@ -1762,6 +1780,7 @@ namespace devmp::tests {
 
     static int run( ) {
         check_paths( );
+        check_pushes( );
         check_places( );
         check_ends_of_tables( );
         check_uncounted_tables( );
@@ -1788,7 +1807,7 @@ namespace devmp::tests {
         check_fences( );
         check_floating_point( );
         check_stores_past_the_cache( );
-        check_vectorcall( );
+        check_calls_refused( );
         check_arguments_in_place( );
         check_processor( );
         check_shared_page( );

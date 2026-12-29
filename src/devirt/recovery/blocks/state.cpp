@@ -56,9 +56,10 @@ namespace devmp::devirt::recovery::blocks {
         if ( n.m_kind != e_kind::symbol )
             return false;
 
-        for ( auto r{ arch::c_calling_convention::k_registers }; r < arch::k_xmm_count; ++r )
-            for ( std::size_t half{ }; half < 2; ++half )
-                if ( !arch::k_win64.volatiles( ).has_xmm( r ) && n.m_symbol == model::xmm_name( r, half ) )
+        // of a volatile xmm register only the lower half is an argument
+        for ( std::size_t r{ }; r < arch::k_xmm_count; ++r )
+            for ( auto half{ arch::k_win64.volatiles( ).has_xmm( r ) ? 1UZ : 0UZ }; half < 2; ++half )
+                if ( n.m_symbol == model::xmm_name( r, half ) )
                     return true;
 
         return n.m_symbol.starts_with( k_entry );

@@ -49,8 +49,8 @@ namespace devmp::devirt::recovery::blocks {
         /// loop, and the states grow with it. the functions recovered so far have up to 8
         constexpr std::size_t k_max_alike{ 256 };
 
-        /// stack depths at one place in the bytecode. if there are more, a piece of the function calls itself and goes
-        /// deeper each time
+        /// stack depths at one place. if there are more, a loop pushes something each time, or a piece of the function
+        /// calls itself
         constexpr std::size_t k_max_depths{ 64 };
 
         /// calls inside of each other. if there are more, a function calls itself
@@ -163,6 +163,9 @@ namespace devmp::devirt::recovery::blocks {
 
                 return out;
             }
+
+            /// @brief see not_lifted_t::m_is_final
+            [[nodiscard]] bool refuses_call( ) const noexcept { return m_machine.refuses_call( ); }
 
             /// @brief see lifted_function_t::m_meets_others
             [[nodiscard]] bool meets_others( ) const noexcept { return !m_others.empty( ); }
@@ -631,12 +634,11 @@ namespace devmp::devirt::recovery::blocks {
                 if ( count_alike( block.m_place ) > k_max_alike )
                     m_failure = std::format( "it loops at {:#x} without an end in sight", block.m_place.m_rip );
 
-                if ( const auto& p{ block.m_place }; p.m_bytecode != binary::c_address{ } ) {
-                    auto& depths{ m_depths[ { p.m_rip, p.m_bytecode } ] };
+                const auto& p{ block.m_place };
+                auto&       depths{ m_depths[ { p.m_rip, p.m_bytecode } ] };
 
-                    if ( depths.insert( p.m_rsp ).second && depths.size( ) > k_max_depths )
-                        m_failure = std::format( "it goes down its stack at {:#x} without an end in sight", p.m_rip );
-                }
+                if ( depths.insert( p.m_rsp ).second && depths.size( ) > k_max_depths )
+                    m_failure = std::format( "it goes down its stack at {:#x} without an end in sight", p.m_rip );
 
                 m_blocks.m_all.push_back( std::move( block ) );
 
@@ -804,7 +806,7 @@ namespace devmp::devirt::recovery::blocks {
 
     } // namespace
 
-    std::expected< std::unique_ptr< lifted_function_t >, std::string > lift(
+    std::expected< std::unique_ptr< lifted_function_t >, not_lifted_t > lift(
         const emulation::c_program& image,
         const binary::c_rva         rva,
         vmprotect::c_callees* const callees,
@@ -847,7 +849,7 @@ namespace devmp::devirt::recovery::blocks {
             auto learned{ lifter.learned( ) };
 
             if ( learned == hints || steps > k_max_steps_in_all )
-                return std::unexpected( std::move( tree.error( ) ) );
+                return std::unexpected( not_lifted_t{ std::move( tree.error( ) ), lifter.refuses_call( ) } );
 
             hints = std::move( learned );
         }

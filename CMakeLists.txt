@@ -41,6 +41,8 @@ target_compile_definitions( devmp_warnings INTERFACE
 add_library( devmp_core STATIC )
 add_library( devmp_diagnostics STATIC
     src/diagnostics/environment.hpp
+    src/diagnostics/failure.cpp
+    src/diagnostics/failure.hpp
     src/diagnostics/journal.hpp
     src/diagnostics/journal.cpp
     src/diagnostics/output.cpp
@@ -205,6 +207,8 @@ target_sources( devmp_core PRIVATE
     src/symbolic/solver/synthesis.hpp
     src/symbolic/solver/table_reads.cpp
     src/symbolic/solver/table_reads.hpp
+    src/symbolic/solver/table_values.cpp
+    src/symbolic/solver/table_values.hpp
     src/symbolic/solver/values.cpp
     src/symbolic/solver/values.hpp
 )
@@ -355,6 +359,7 @@ target_sources( devmp_core PRIVATE
 target_sources( devmp_core PRIVATE
     src/devirt/recovery/measure.cpp
     src/devirt/recovery/measure.hpp
+    src/devirt/recovery/refusal.hpp
     src/devirt/recovery/simplify.cpp
     src/devirt/recovery/simplify.hpp
 )
@@ -450,6 +455,8 @@ target_sources( devmp_core PRIVATE
     src/devirt/judge/moved_frame.hpp
     src/devirt/judge/moved_image.cpp
     src/devirt/judge/moved_image.hpp
+    src/devirt/judge/results.cpp
+    src/devirt/judge/results.hpp
     src/devirt/judge/run_comparison.cpp
     src/devirt/judge/run_comparison.hpp
     src/devirt/judge/seen_run.hpp
@@ -465,6 +472,8 @@ target_sources( devmp_core PRIVATE
     src/devirt/judge/variants.hpp
     src/devirt/judge/varied_inputs.cpp
     src/devirt/judge/varied_inputs.hpp
+    src/devirt/judge/vector_use.cpp
+    src/devirt/judge/vector_use.hpp
     src/devirt/judge/watched_run.cpp
     src/devirt/judge/watched_run.hpp
 )

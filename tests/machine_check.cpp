@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <deque>
 #include <format>
+#include <intrin.h>
 #include <memory>
 #include <optional>
 #include <source_location>
@@ -17,6 +18,7 @@
 
 #include "arch/registers.hpp"
 #include "check.hpp"
+#include "emulation/processor/host_processor.hpp"
 #include "emulation/processor/machine.hpp"
 
 namespace devmp::tests {
@@ -353,6 +355,48 @@ namespace devmp::tests {
                 check( s.run( ).m_fault.m_kind == e_fault::none );
                 check( m.reg( e_register::rax ) == k_third_up );
                 check( m.get< std::uint32_t >( k_data + 0xC ) == k_up );
+            }
+        }
+
+        /// @brief bits of the control register that mean nothing. a processor raises an exception for them, Unicorn
+        ///        does not, so a program can bring them here
+        void run_apart_with_reserved_bits( ) {
+            constexpr std::uint32_t k_all{ 0xFFFF'BFFF }; ///< rounding down, and every bit that means nothing
+
+            for ( const auto mode : k_modes ) {
+                // ldmxcsr [ rcx ]; vmovss xmm0, [ rcx + 4 ]; vdivss xmm0, xmm0, [ rcx + 8 ]; vmovd eax, xmm0; ret
+                setup_t s{ { 0x0F, 0xAE, 0x11, 0xC5, 0xFA, 0x10, 0x41, 0x04, 0xC5, 0xFA, 0x5E, 0x41, 0x08, 0xC5, 0xF9,
+                             0x7E, 0xC0, 0xC3 },
+                           { .m_mode = mode } };
+                auto&   m{ s.m_machine };
+
+                check( m.put( k_data, k_all ) && m.put( k_data + 4, 1.0F ) && m.put( k_data + 8, 3.0F ) );
+
+                m.set( e_register::rcx, k_data );
+
+                check( s.run( ).m_fault.m_kind == e_fault::none );
+                check( m.reg( e_register::rax ) == 0x3EAA'AAAA );
+            }
+        }
+
+        /// @brief whatever exception an instruction raises on this processor, the caller goes on with the mode it had
+        void run_apart_with_exceptions( ) {
+            constexpr std::uint32_t k_up{ arch::k_mxcsr | 0x4000 };
+
+            const auto       before{ _mm_getcsr( ) };
+            c_host_processor processor{ };
+
+            for ( const auto& code : {
+                      bytes_t{ 0x48, 0x8B, 0x01 }, // mov rax, [ rcx ]
+                      bytes_t{ 0xF7, 0xF1 },       // div ecx
+                      bytes_t{ 0x0F, 0x0B },       // ud2
+                      bytes_t{ 0xF4 },             // hlt
+                      bytes_t{ 0xCC },             // int3
+                  } ) {
+                host_registers_t registers{ .m_mxcsr = k_up };
+
+                check( !processor.run( code, registers ) );
+                check( _mm_getcsr( ) == before );
             }
         }
 
@@ -854,6 +898,8 @@ namespace devmp::tests {
         run_apart_behind_a_block( );
         run_apart_with_other_registers( );
         run_apart_rounding( );
+        run_apart_with_reserved_bits( );
+        run_apart_with_exceptions( );
         not_run_apart( );
         answered( );
         answered_later( );

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include "symbolic/expr/expr.hpp"
+#include "symbolic/solver/table_values.hpp"
 
 namespace devmp::devirt::recovery {
 
@@ -67,6 +69,10 @@ namespace devmp::devirt::recovery {
         std::unordered_map< symbolic::id_t, symbolic::id_t >                           m_plain{ };
         std::map< std::pair< symbolic::id_t, symbolic::id_t >, std::optional< bool > > m_apart{ };
         std::uint64_t                                                                  m_work{ }; ///< of plain
+
+        /// for all questions
+        std::shared_ptr< symbolic::solver::c_table_values > m_table_values{
+            std::make_shared< symbolic::solver::c_table_values >( m_arena ) };
     };
 
 } // namespace devmp::devirt::recovery

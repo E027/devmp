@@ -46,6 +46,12 @@ namespace devmp::devirt::recovery::blocks {
         std::set< binary::c_rva > m_frame_filters{ };
     };
 
+    /// @brief why a function was not recovered
+    struct not_lifted_t {
+        std::string m_why{ };
+        bool        m_is_final{ }; ///< it makes a call that no new code can make, see vmprotect::why_not_called
+    };
+
     /// @brief what can be done in more than one way when a function is recovered
     struct manner_t {
         /// the other functions that run in the VM. if the code goes to one of them without leaving the VM, that becomes
@@ -68,7 +74,7 @@ namespace devmp::devirt::recovery::blocks {
     ///        may not call anything outside of the program
     /// @note this neither searches for inputs nor looks at a recorded run. a loop is a place that the code comes back
     ///       to, and paths that part and join again cost as much as their code, not as much as all the ways through it
-    [[nodiscard]] std::expected< std::unique_ptr< lifted_function_t >, std::string > lift(
+    [[nodiscard]] std::expected< std::unique_ptr< lifted_function_t >, not_lifted_t > lift(
         const emulation::c_program& image,
         binary::c_rva               rva,
         vmprotect::c_callees*       callees,

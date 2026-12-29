@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "diagnostics/failure.hpp"
+
 namespace devmp::emulation {
 
     c_emulator_pool::c_emulator_pool( const c_program& image, const unsigned size, const e_call_mode mode ) {
@@ -35,7 +37,8 @@ namespace devmp::emulation {
 
             lock.unlock( );
 
-            std::exception_ptr error{ };
+            const diagnostics::c_task task{ batch->m_task };
+            std::exception_ptr        error{ };
 
             try {
                 ( *batch->m_job )( emulator, i );
@@ -62,6 +65,7 @@ namespace devmp::emulation {
 
         batch->m_job   = &job;
         batch->m_count = count;
+        batch->m_task  = diagnostics::current_task( );
 
         std::unique_lock lock{ m_mutex };
 

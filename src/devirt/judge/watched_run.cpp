@@ -1,6 +1,8 @@
 #include "watched_run.hpp"
 
 #include <algorithm>
+#include <array>
+#include <functional>
 #include <map>
 #include <ranges>
 #include <span>
@@ -12,6 +14,7 @@
 #include "binary/bytes.hpp"
 #include "devirt/judge/moved_frame.hpp"
 #include "devirt/judge/test_calls.hpp"
+#include "devirt/judge/vector_use.hpp"
 #include "devirt/vmprotect/native_code.hpp"
 #include "random.hpp"
 
@@ -26,11 +29,38 @@ namespace devmp::devirt::judge {
         /// copy of such a bit stays the same. a value computed from several of them still may, hence a third run
         constexpr std::size_t k_junks{ 3 };
 
-        /// the run in which all junk is 0. random numbers would hardly ever take a branch that tests for 0
-        constexpr std::size_t k_zero_junk{ 2 };
-
         /// the limit while a byte that should be a leftover has been the same in every run so far
         constexpr std::size_t k_max_junks{ 40 };
+
+        /// @brief the junk for one run after the other. every second one gets that of the run before it, inverted
+        class c_junks {
+        public:
+            explicit c_junks( const std::uint64_t seed ) noexcept : m_random{ seed } {}
+
+            [[nodiscard]] const emulation::junk_t& next( ) noexcept {
+                /// random numbers would hardly ever take a branch that tests for 0
+                constexpr std::size_t k_all_zero{ 2 };
+
+                if ( m_count % 2 == 0 )
+                    m_last = { .m_seed = m_random( ) | 1U, .m_inside = true };
+
+                m_last.m_inverted = m_count % 2 != 0;
+                m_last.m_zero     = m_count == k_all_zero;
+
+                ++m_count;
+
+                return m_last;
+            }
+
+            [[nodiscard]] const emulation::junk_t& last( ) const noexcept { return m_last; }
+
+            [[nodiscard]] std::size_t count( ) const noexcept { return m_count; }
+
+        private:
+            c_random          m_random;
+            emulation::junk_t m_last{ };
+            std::size_t       m_count{ };
+        };
 
         /// @brief the words of the program's memory that differ from the start of the run
         [[nodiscard]] seen_memory_t changed_words(
@@ -104,8 +134,13 @@ namespace devmp::devirt::judge {
                 if ( made.m_unread.has_gpr( arch::k_win64.register_of( k ) ) )
                     out.m_arguments[ k ].m_known = 0;
 
-            for ( const auto& x : made.m_xmms )
-                out.m_xmms.push_back( { x.front( ) } );
+            for ( std::size_t k{ }; k < made.m_xmms.size( ); ++k )
+                out.m_xmms.push_back(
+                    { made.m_xmms[ k ].front( ), made.m_unset.has_xmm( k ) ? 0 : ~std::uint64_t{ } } );
+
+            for ( std::size_t k{ }; k < made.m_xmms.size( ); ++k )
+                out.m_xmms.push_back(
+                    { made.m_xmms[ k ].back( ), made.m_vectors.has_xmm( k ) ? ~std::uint64_t{ } : 0 } );
 
             record_callers( emulator, out );
 
@@ -282,10 +317,14 @@ namespace devmp::devirt::judge {
             return out;
         }
 
-        /// @brief removes from @p known the words in which recursive calls have saved registers of their caller. they
-        ///        are the ones that differ in @p run, where those registers hold junk (junk_t::m_saved)
+        /// @brief removes from @p known the words in which recursive calls have saved registers of their caller, and
+        ///        notes where they are. they are the ones that differ in @p run, where those registers hold junk
+        ///        (junk_t::m_saved)
         /// @note nothing is removed if anything else differs too: the function then reads one of these registers
         void forget_saved( const calling_input_t& input, seen_run_t& known, const seen_run_t& run ) {
+            for ( auto&& [ call, too ] : std::views::zip( known.m_calls, run.m_calls ) )
+                call.m_saved = too.m_saved;
+
             auto met{ known };
 
             if ( !meet( met, run ) )
@@ -336,11 +375,18 @@ namespace devmp::devirt::judge {
         const c_emulator::own_calls_t& own,
         const binary::c_rva            rva,
         const calling_input_t&         input ) {
-        const auto& given{ input.m_given };
-        seen_run_t  out{ .m_stack_moved = emulator.stack_moved( ) };
+        const auto&              given{ input.m_given };
+        const c_vectors_in_frame vectors{ given.m_junk };
+        seen_run_t               out{ .m_stack_moved = emulator.stack_moved( ) };
 
         emulator.set_watch( [ & ]( const emulation::outside_call_t& made ) {
             out.m_calls.push_back( seen_call( image, emulator, given, made ) );
+
+            // nobody has put an argument there, so it gets what the call before has left
+            const auto reads_unset{
+                made.m_own && own.m_xmms_read && own.m_xmms_read( made.m_at ).meets( made.m_unset ) };
+
+            out.m_by_vector = out.m_by_vector || reads_unset || vectors.are_for( out.m_calls.back( ) );
         } );
 
         const auto  run{ recovery::run_with( emulator, own, rva, given, input.m_max_steps ) };
@@ -384,6 +430,13 @@ namespace devmp::devirt::judge {
         for ( auto&& [ to, half ] : std::views::zip( out.m_xmm0, result.m_xmm0 ) )
             to.m_value = half;
 
+        if ( result.m_unset.has_xmm( 0 ) )
+            out.m_xmm0.front( ).m_known = 0;
+
+        for ( std::size_t r{ 1 }; r < arch::c_calling_convention::k_registers; ++r )
+            if ( !result.m_unset.has_xmm( r ) && !result.m_kept.has_xmm( r ) )
+                out.m_left |= arch::c_register_set::xmm( r );
+
         return out;
     }
 
@@ -399,13 +452,9 @@ namespace devmp::devirt::judge {
         const binary::c_rva            rva,
         const calling_input_t&         given,
         const std::uint64_t            seed ) {
-        known_run_t known{ .m_input = given };
-        const auto  uncovered{ uncovered_bytes( given ) };
-        c_random    random{ seed };
+        const auto uncovered{ uncovered_bytes( given ) };
 
-        emulation::junk_t junk{ };
-
-        const auto run_with_junk{ [ & ] {
+        const auto run_with{ [ & ]( const emulation::junk_t& junk ) {
             auto input{ given };
 
             input.m_given.m_junk = junk;
@@ -414,28 +463,30 @@ namespace devmp::devirt::judge {
 
             take_frame( run, given, uncovered );
 
-            return run;
-        } };
-
-        for ( std::size_t j{ }; j < k_junks || ( j < k_max_junks && may_be_left_over( known ) ); ++j ) {
-            if ( j % 2 == 0 )
-                junk = { .m_seed = random( ) | 1U };
-
-            junk.m_inverted = j % 2 != 0;
-            junk.m_zero     = j == k_zero_junk;
-            junk.m_inside   = true;
-
-            auto run{ run_with_junk( ) };
-
             // only take_frame needs the stacks, and they are large
             for ( auto& c : run.m_calls )
                 c.m_stack = { };
 
-            if ( j == 0 )
-                known.m_seen = std::move( run );
-            else if ( !meet( known.m_seen, run ) )
+            return run;
+        } };
+
+        c_junks     junks{ seed };
+        const auto  first_junk{ junks.next( ) };
+        known_run_t known{ .m_input = given, .m_seen = run_with( first_junk ) };
+        const auto  inverted{ run_with( junks.next( ) ) };
+
+        known.m_seen.m_by_vector = depends_on_vectors( known.m_seen, inverted, first_junk, run_with );
+
+        // it does not matter what else is known then
+        if ( known.m_seen.m_by_vector )
+            return known;
+
+        if ( !meet( known.m_seen, inverted ) )
+            return std::nullopt;
+
+        while ( junks.count( ) < k_junks || ( junks.count( ) < k_max_junks && may_be_left_over( known ) ) )
+            if ( !meet( known.m_seen, run_with( junks.next( ) ) ) )
                 return std::nullopt;
-        }
 
         // the new code may make a normal call where the protected function ends in a tail call. it has to get the
         // second result there too
@@ -446,14 +497,11 @@ namespace devmp::devirt::judge {
         if ( given.m_given.m_inner_entries.empty( ) )
             return known;
 
-        junk.m_saved = true;
+        auto with_saved{ junks.last( ) };
 
-        auto run{ run_with_junk( ) };
+        with_saved.m_saved = true;
 
-        forget_saved( given, known.m_seen, run );
-
-        for ( auto&& [ call, too ] : std::views::zip( known.m_seen.m_calls, run.m_calls ) )
-            call.m_saved = std::move( too.m_saved );
+        forget_saved( given, known.m_seen, run_with( with_saved ) );
 
         // with junk_t::m_inside registers change when a recursive call returns, even those it preserves. so what the
         // function keeps is asked of a run without junk

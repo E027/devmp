@@ -127,6 +127,11 @@ namespace devmp::devirt::recovery {
 
             void add_block( const std::vector< state_var_t >& vars );
 
+            /// @brief adds the ways from the entry: into the loops and the machines, or out of the function
+            /// @param loops the first block of each loop
+            /// @param machines the first block of each machine
+            void add_ways_from_entry( std::span< const std::size_t > loops, std::span< const std::size_t > machines );
+
             /// @brief adds the branch from the entry to a loop
             /// @param conditions all of them have to hold
             /// @param vars the state of the loop
@@ -209,22 +214,7 @@ namespace devmp::devirt::recovery {
                     add_block( cut.m_vars );
             }
 
-            for ( const auto& alt : m_fm.m_alts )
-                if ( alt.m_loop ) {
-                    const auto& loop{ m_fm.m_loops[ *alt.m_loop ] };
-
-                    enter( { alt.m_path, loop.m_entry_path }, loop.m_vars, loops[ *alt.m_loop ] );
-                }
-                else if ( alt.m_machine ) {
-                    const auto& m{ m_fm.m_machines[ *alt.m_machine ] };
-
-                    enter(
-                        { alt.m_path, m.m_entry_path }, m.m_cuts[ m.m_entry ].m_vars,
-                        machines[ *alt.m_machine ] + m.m_entry );
-                }
-                else {
-                    leave( k_entry, { .m_condition = alt.m_path, .m_result = alt.m_result, .m_memory = alt.m_memory } );
-                }
+            add_ways_from_entry( loops, machines );
 
             for ( const auto& [ loop, head ] : std::views::zip( m_fm.m_loops, loops ) ) {
                 for ( const auto& p : loop.m_paths )
@@ -251,9 +241,9 @@ namespace devmp::devirt::recovery {
 
             native_function_t out{ .m_loops = m_blocks.size( ) > 1 };
 
-            for ( const auto& b : m_blocks )
-                for ( const auto& branch : b.m_branches )
-                    out.m_writes = out.m_writes || !branch.m_stores.empty( );
+            for ( const auto& block : m_blocks )
+                if ( std::ranges::any_of( block.m_branches, []( const auto& b ) { return !b.m_stores.empty( ); } ) )
+                    out.m_writes = true;
 
             drop_unread( );
 
@@ -289,6 +279,26 @@ namespace devmp::devirt::recovery {
                     cells.add( m_known, s.m_name, s.cell( ) );
                 else if ( is_variable( s ) )
                     block.m_vars.push_back( { s.m_name, s.m_size } );
+        }
+
+        void c_converter::add_ways_from_entry(
+            const std::span< const std::size_t > loops, const std::span< const std::size_t > machines ) {
+            for ( const auto& alt : m_fm.m_alts )
+                if ( alt.m_loop ) {
+                    const auto& loop{ m_fm.m_loops[ *alt.m_loop ] };
+
+                    enter( { alt.m_path, loop.m_entry_path }, loop.m_vars, loops[ *alt.m_loop ] );
+                }
+                else if ( alt.m_machine ) {
+                    const auto& m{ m_fm.m_machines[ *alt.m_machine ] };
+
+                    enter(
+                        { alt.m_path, m.m_entry_path }, m.m_cuts[ m.m_entry ].m_vars,
+                        machines[ *alt.m_machine ] + m.m_entry );
+                }
+                else {
+                    leave( k_entry, { .m_condition = alt.m_path, .m_result = alt.m_result, .m_memory = alt.m_memory } );
+                }
         }
 
         void c_converter::enter(

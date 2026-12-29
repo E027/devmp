@@ -202,7 +202,7 @@ namespace devmp::tests {
             const auto code{ devirt::code_of( file, *made.m_image, explorer, oracles, { }, function, log ) };
 
             if ( !code )
-                return { .m_why = code.error( ) };
+                return { .m_why = code.error( ).m_why };
 
             outcome_t out{ .m_after = rebuilt( made, code->m_replacement ), .m_reach = code->m_reach };
 
@@ -233,6 +233,10 @@ namespace devmp::tests {
             expect_true( "it lands", !at( 0x10, e_exception::thrown ) );
             expect_true( "one of an instruction does not", at( 0x10, e_exception::raised ) == binary::passage_t{ } );
         }
+
+        /// @brief why a function stays virtual of which nobody can tell where an exception goes
+        constexpr auto k_goes_anywhere{
+            "it handles exceptions itself, and by its blocks: what it does with an exception is not known" };
 
         void check_passing( ) {
             // what the protector writes: the first bytes of a table, and then its code
@@ -275,15 +279,11 @@ namespace devmp::tests {
                 expect_true( std::format( "{}: an exception passes", name ), !passed.m_handler );
             }
 
-            expect_equal(
-                "a landing place", made_native( throwing( { 0xFF, 0xFF, 0x01, 0x04, 0x04, 0x06, 0x10, 0 } ) ).m_why,
-                "it handles exceptions itself" );
-            expect_equal(
-                "a table with types of another kind", made_native( throwing( { 0xFF, 0x00, 0x02, 0xE8 } ) ).m_why,
-                "it handles exceptions itself" );
-            expect_equal(
-                "a table of another kind", made_native( throwing( { 0x00, 0xFF, 0x01, 0x00 } ) ).m_why,
-                "it handles exceptions itself" );
+            for ( const auto& [ name, table ] :
+                  { std::pair{ "a landing place", bytes_t{ 0xFF, 0xFF, 0x01, 0x04, 0x04, 0x06, 0x10, 0 } },
+                    std::pair{ "a table with types of another kind", bytes_t{ 0xFF, 0x00, 0x02, 0xE8 } },
+                    std::pair{ "a table of another kind", bytes_t{ 0x00, 0xFF, 0x01, 0x00 } } } )
+                expect_equal( name, made_native( throwing( table ) ).m_why, k_goes_anywhere );
         }
 
         /// @brief calls that are not alike, or that nothing is listed of
@@ -321,7 +321,7 @@ namespace devmp::tests {
             const auto lifted{
                 devirt::recovery::blocks::lift( *image, k_function, by_callees ? &callees : nullptr, log ) };
 
-            return lifted ? std::string{ } : lifted.error( );
+            return lifted ? std::string{ } : lifted.error( ).m_why;
         }
 
         constexpr std::uint32_t k_part{ k_text + 0x200 };
@@ -1169,8 +1169,7 @@ namespace devmp::tests {
 
             put( file, k_vm_handler_data + k_flags, k_noexcept );
 
-            expect_equal(
-                "noexcept in the protector's code alone", made_native( file ).m_why, "it handles exceptions itself" );
+            expect_equal( "noexcept in the protector's code alone", made_native( file ).m_why, k_goes_anywhere );
 
             put( file, k_handler_data + k_flags, k_noexcept );
 

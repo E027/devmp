@@ -58,6 +58,9 @@ namespace devmp::emulation {
         /// argument registers it does not read, m_arguments has nothing useful for them
         arch::c_register_set m_unread{ };
 
+        /// xmm registers in which the junk still is, so nobody has written an argument there
+        arch::c_register_set m_unset{ };
+
         /// where the return addresses of open recursive calls inside the virtual machine are, the innermost first (see
         /// inner_entry_t)
         std::vector< binary::c_address > m_open{ };
@@ -141,6 +144,10 @@ namespace devmp::emulation {
 
         /// every bit is inverted. a run with and a run without it show every bit that depends on junk
         bool m_inverted{ };
+
+        /// the same for one half of the volatile xmm registers alone: e_junk::xmm_low or xmm_high
+        std::optional< e_junk > m_inverted_half{ };
+
         bool m_zero{ }; ///< all of it is 0, which junk never is otherwise. shows code that compares it with 0
 
         /// also where a recursive call inside the virtual machine starts and returns, see inner_entry_t
@@ -162,6 +169,9 @@ namespace devmp::emulation {
 
             return out;
         }
+
+        /// @brief what calls leave. other numbers than those at the entry
+        [[nodiscard]] junk_t left_by_calls( ) const noexcept { return with_seed( ~m_seed ); }
     };
 
     /// @brief where a function starts when it calls itself inside its virtual machine. such a call never gets to the
@@ -184,11 +194,18 @@ namespace devmp::emulation {
         std::vector< std::pair< std::uint64_t, std::size_t > > m_saved{ };
     };
 
+    /// @brief bytes that a call has changed, with what they are now
+    using changed_t = std::vector< std::pair< binary::c_address, std::uint8_t > >;
+
     /// @brief what a call has changed although it belongs to the caller
     struct disturbed_t {
         arch::c_register_set m_registers{ }; ///< non-volatile ones. rsp is compared behind the return
         bool                 m_direction{ }; ///< the direction flag is set
         std::uint64_t        m_x87_control{ arch::k_x87_control };
+        std::uint64_t        m_mxcsr{ arch::k_mxcsr }; ///< without arch::k_mxcsr_seen
+
+        /// in the memory of the process outside of the image: the TEB, thread variables, and all that a loader has left
+        changed_t m_process{ };
 
         /// changed words of the caller's frame, as offsets from rsp at the call. a callee may change its stack
         /// arguments, but they are here too
@@ -220,6 +237,9 @@ namespace devmp::emulation {
 
         std::uint64_t m_second{ }; ///< in c_calling_convention::second_result
         xmm_t         m_xmm0{ };
+
+        /// of the xmm registers that carry arguments, those in which the junk still is. nothing is returned in them
+        arch::c_register_set m_unset{ };
     };
 
     /// @brief bytes written over the image for one call. does not own them
@@ -294,8 +314,6 @@ namespace devmp::emulation {
 
         /// @brief a little-endian number of @p size bytes, 1 to 8, as the last call left it. none if it is not mapped
         [[nodiscard]] std::optional< std::uint64_t > read( binary::c_address address, std::uint8_t size ) const;
-
-        using changed_t = std::vector< std::pair< binary::c_address, std::uint8_t > >;
 
         /// @brief bytes of the headers and of writable data sections that the last call has changed, by address
         [[nodiscard]] changed_t changed_data( ) const;
@@ -375,6 +393,9 @@ namespace devmp::emulation {
 
             /// argument registers it does not read
             std::function< arch::c_register_set( binary::c_address ) > m_unread{ };
+
+            /// xmm registers of arguments that it surely reads
+            std::function< arch::c_register_set( binary::c_address ) > m_xmms_read{ };
 
             passage_of_t m_passage_of{ };
 
@@ -545,12 +566,11 @@ namespace devmp::emulation {
         /// @brief what a loader left outside of the image, and the TEB if it left none
         void map_process_memory( );
 
-        /// @brief fills the TEB with numbers of another thread, all but the addresses in it
-        void write_other_thread( );
+        /// @brief the TEB as every call finds it, and what a loader left behind it
+        [[nodiscard]] std::vector< std::uint8_t > thread_block( ) const;
 
-        /// @brief adds bytes that the last call has changed to @p out
-        /// @param was what they were, from @p begin on
-        void add_changed( binary::c_address begin, std::span< const std::uint8_t > was, changed_t& out ) const;
+        /// @brief the part of disturbed_t::m_process
+        [[nodiscard]] changed_t changed_process( ) const;
 
         /// @brief at the stub @p address: a function that is not run has been called. without answers the run ends
         ///        there
@@ -590,8 +610,9 @@ namespace devmp::emulation {
         /// @brief fills the registers of @p set
         void write_junk( arch::c_register_set set, const junk_t& junk );
 
-        /// @brief the numbers other code leaves behind in this run
-        [[nodiscard]] junk_t left_junk( ) const noexcept { return m_junk.with_seed( ~m_junk.m_seed ); }
+        /// @brief the xmm registers of arguments whose lower halves nobody has written since write_junk. none if that
+        ///        cannot be told
+        [[nodiscard]] arch::c_register_set unset_xmms( ) const;
 
         /// @brief wherever a called function may leave something, if there is junk at all
         /// @param rsp where its return address is
@@ -660,6 +681,8 @@ namespace devmp::emulation {
             std::map< binary::c_address, std::vector< saved_register_t > > m_inner_open{ };
         };
 
+        std::vector< std::uint8_t > m_thread_block{ }; ///< mapped into the machine, so it has to go after it
+
         c_machine   m_machine;
         run_state_t m_run{ };
 
@@ -678,6 +701,9 @@ namespace devmp::emulation {
         const low_xmms_t*                            m_xmm_arguments{ };
         junk_t                                       m_junk{ };
         joined_pages_t                               m_joined{ };
+
+        /// what write_junk has put last into the lower half of each xmm register
+        std::array< std::uint64_t, arch::k_xmm_count > m_xmm_junk{ };
 
         std::function< void( const outside_call_t& ) > m_watch{ };
         std::size_t                                    m_watched{ }; ///< calls it has seen, also over a repeated run

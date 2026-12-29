@@ -1,11 +1,11 @@
 #pragma once
 
 #include <expected>
-#include <string>
 
 #include "binary/pe/file.hpp"
 #include "devirt/judge/choose.hpp"
 #include "devirt/recovery/blocks/vm_entry.hpp"
+#include "devirt/recovery/refusal.hpp"
 #include "devirt/vmprotect/discover.hpp"
 #include "diagnostics/journal.hpp"
 #include "emulation/emulator.hpp"
@@ -14,10 +14,9 @@
 
 namespace devmp::devirt {
 
-    /// @brief finds native code for the function @p f and compares it with the protected one. the error says why there
-    ///        is none
+    /// @brief finds native code for the function @p f and compares it with the protected one
     /// @param known the virtualized functions of the program. @p f may call them without leaving the VM
-    [[nodiscard]] std::expected< judge::chosen_code_t, std::string > code_of(
+    [[nodiscard]] std::expected< judge::chosen_code_t, recovery::refusal_t > code_of(
         const binary::pe::c_file&               file,
         const emulation::c_program&             image,
         emulation::c_emulator&                  explorer,

@@ -28,6 +28,7 @@ namespace devmp::devirt::replay {
         std::size_t                m_path_divergences{ };     ///< a condition of the path does not hold in the run
         std::size_t                m_atomics{ };              ///< instructions that order memory for other threads
         std::size_t                m_x87{ };                  ///< instructions of the x87 stack, which is not modelled
+        std::size_t                m_beyond{ };               ///< others that change what the model has no place for
         std::vector< std::string > m_first{ };                ///< descriptions of the first k_kept of them
 
         static constexpr std::size_t k_kept{ 8 };
@@ -45,7 +46,8 @@ namespace devmp::devirt::replay {
             return m_register_divergences == 0
                 && m_store_divergences == 0
                 && m_lost_to_unknown == 0
-                && m_path_divergences == 0;
+                && m_path_divergences == 0
+                && m_beyond == 0;
         }
     };
 
@@ -81,6 +83,7 @@ namespace devmp::devirt::replay {
 
         void orders_memory( );
         void uses_x87( );
+        void goes_beyond( );
 
         /// @brief compares the byte @p cell that the model has stored at @p at with what @p access of the run wrote
         void stored_byte( binary::c_address at, const arch::x64::byte_cell_t& cell, const emulation::access_t& access );

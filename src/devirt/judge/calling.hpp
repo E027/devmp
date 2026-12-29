@@ -91,13 +91,10 @@ namespace devmp::devirt::judge {
     [[nodiscard]] bool drop_stray_writes( calling_input_t& input, const seen_run_t& seen );
 
     /// @brief the volatile registers that the protected function left unchanged in every run of @p known that returned
-    [[nodiscard]] arch::c_register_set kept_in( std::span< const known_run_t > known ) noexcept;
+    [[nodiscard]] arch::c_register_set unchanged_in( std::span< const known_run_t > known ) noexcept;
 
-    /// @brief describes a result that callers of the function at @p rva use although it is undefined in the runs of @p
-    ///        known, or defined in a few bytes only. the judge could not tell a wrong result from a right one. empty if
-    ///        there is none
-    [[nodiscard]] std::string undetermined_result(
-        const emulation::c_program& image, binary::c_rva rva, std::span< const known_run_t > known );
+    /// @brief those of them that a caller may count on: none if a run calls a function of another module
+    [[nodiscard]] arch::c_register_set kept_in( std::span< const known_run_t > known ) noexcept;
 
     /// @brief the first difference between @p known and the new code of the function at @p rva in @p after, empty if
     ///        there is none

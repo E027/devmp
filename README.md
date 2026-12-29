@@ -95,11 +95,11 @@ Delphi and Free Pascal did.
 <details>
 <summary>How the new code was compared with the original programs</summary>
 
-The new functions were also compared with the original, unprotected programs, 1.2 million runs of 1,580 functions. Four of
+The new functions were also compared with the original, unprotected programs, 1.2 million runs of 1,631 functions. Four of
 them differ from the original, in the upper half of a register or of a stack slot that the function leaves unused. The
 protected program differs from the original there in the same way.
 
-The comparison is as good as its inputs. In 1,058 of the 1,580 functions they reach every instruction, in 133 less
+The comparison is as good as its inputs. In 1,087 of the 1,631 functions they reach every instruction, in 140 less
 than three quarters. Big functions with many conditions are tested least.
 
 </details>
@@ -110,8 +110,8 @@ than three quarters. Big functions with many conditions are tested least.
 | --- | --- |
 | loops, `switch`, recursion, calls of other functions and imports | 32-bit programs |
 | pointers, globals, buffers, strings | packed files and import protection |
-| SSE, `float` and `double` | x87, some floating point |
-| C++ `try`, `catch` and destructors, `__try` | some functions with exception handlers of their own |
+| SSE, `float` and `double` | x87, 256-bit AVX, `__vectorcall` with vectors, functions that return two `double`s in registers (Rust and GCC make some) |
+| C++ `try`, `catch` and destructors, `__try` | some functions with exception handlers of their own, `setjmp` |
 | code from MSVC, GCC, Clang, Rust, Delphi, Free Pascal | functions that follow very many pointers |
 
 It has only been tested on VMProtect 3.8.1 so far. Other versions may work or may not, reports are welcome. The Ultra
@@ -144,6 +144,8 @@ table above, open an issue.
 **The new program crashes or behaves differently.** That is a bug, please report it. To find the function, devirtualize
 them one at a time with `--function`, or leave them out with `--skip` until the program works again. With the bad one
 skipped, the rest is usable.
+
+**devmp itself crashes.** It says which function it was at. Leave that one out with `--skip`, and please report it.
 
 **No virtualized function is found.** The file is packed, or it is a version devmp does not know yet.
 
@@ -194,7 +196,7 @@ Maybe later. x64 comes first.
 
 ## Build
 
-Visual Studio 2022 or newer, CMake 3.25+, Ninja. From an x64 developer prompt:
+Visual Studio 2022 17.14 or newer, CMake 3.25+, Ninja. From an x64 developer prompt:
 
 ```
 git clone --recursive https://github.com/w1lliam1338/devmp.git

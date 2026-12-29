@@ -83,12 +83,20 @@ namespace devmp::devirt::judge {
         if ( !m_seen.m_error.empty( ) )
             return m_seen.m_error;
 
-        // without a handler nothing shows which of several accesses has failed
-        if ( const auto& fails{ m_known.m_input.m_given.m_fails }; fails && !was.m_handled )
-            return m_seen.m_handled ? std::format(
-                                          "it runs something where [{:#x}] is not there, the protected one does not",
-                                          fails->m_address )
-                                    : std::string{ };
+        if ( const auto& fails{ m_known.m_input.m_given.m_fails } ) {
+            // without a handler nothing shows which of several accesses has failed
+            if ( !was.m_handled )
+                return m_seen.m_handled
+                         ? std::format(
+                               "it runs something where [{:#x}] is not there, the protected one does not",
+                               fails->m_address )
+                         : std::string{ };
+
+            // it was not made. a function called inside the VM may have new code too, which reads something once that
+            // was read twice before
+            if ( !m_seen.m_handled && !is_access( m_seen.m_trap ) )
+                return { };
+        }
 
         if ( auto d{ in_calls( ) }; !d.empty( ) )
             return d;
@@ -126,6 +134,8 @@ namespace devmp::devirt::judge {
     }
 
     std::string c_run_comparison::in_call( const std::size_t c ) {
+        constexpr auto k_registers{ arch::c_calling_convention::k_registers };
+
         const auto& was{ m_known.m_seen.m_calls[ c ] };
         const auto& now{ m_seen.m_calls[ c ] };
 
@@ -141,7 +151,9 @@ namespace devmp::devirt::judge {
         for ( std::size_t k{ }; k < was.m_xmms.size( ); ++k )
             if ( const auto here{ now.m_xmms[ k ].m_value };
                  !same_or_excused( was.m_xmms[ k ], here, { .m_what = xmm, .m_call = c, .m_index = k } ) )
-                return std::format( "xmm{} holds {:#x}, not {:#x}", k, here, was.m_xmms[ k ].m_value );
+                return std::format(
+                    "{}xmm{} holds {:#x}, not {:#x}", k < k_registers ? "" : "the upper half of ", k % k_registers,
+                    here, was.m_xmms[ k ].m_value );
 
         if ( auto d{ in_memory( was.m_memory, now.m_memory, { .m_what = memory, .m_call = c } ) }; !d.empty( ) )
             return d;

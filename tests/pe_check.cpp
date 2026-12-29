@@ -675,6 +675,45 @@ namespace devmp::tests {
             expect_true( "behind both", !begin_of( k_text + k_length ) );
         }
 
+        /// @brief VMProtect lists the first of several exception handlers from a place in the program to its end in the
+        ///        section of the VM. its code begins where the one before it ends
+        void functions_across_sections( ) {
+            const auto listed{ []( const std::uint32_t begin, const std::uint32_t end ) {
+                return binary::pe::function_t{ c_rva{ begin }, c_rva{ end }, c_rva{ k_pdata + 0x100 } };
+            } };
+
+            const std::array table{
+                listed( k_text, k_text + 0x40 ),
+                listed( k_text + 0x10, k_other + 0x80 ),
+                listed( k_text + 0x20, k_other + 0xC0 ),
+                listed( k_text + 0xF00, k_text + k_section_size ), // up to the end of its section
+                listed( k_text + 0xF10, k_text + 0xF20 ),
+                listed( k_other, k_other + 0x20 ),
+                listed( k_other + 0x20, k_other + 0x40 ),
+            };
+
+            auto bytes{ file_of( bytes_t( 0x40, k_ret ), 0x40, { } ) };
+
+            put( bytes, k_pdata, table );
+
+            const auto file{ binary::pe::c_file::parse( with_headers( std::move( bytes ), [ & ]( auto& nt ) {
+                nt.m_optional.m_directories[ std::to_underlying( binary::pe::e_directory::exceptions ) ].m_size =
+                    sizeof( table );
+            } ) ) };
+
+            expect_true( "functions across sections", file.has_value( ) );
+
+            if ( !file )
+                return;
+
+            expect_true(
+                "they begin behind the one before",
+                binary::pe::c_image::map( *file ).functions( )
+                    == std::vector{ table[ 0 ], table[ 3 ], table[ 4 ], table[ 5 ], table[ 6 ],
+                                    listed( k_other + 0x40, k_other + 0x80 ),
+                                    listed( k_other + 0x80, k_other + 0xC0 ) } );
+        }
+
         [[nodiscard]] std::optional< binary::pe::c_image > image_of( const HMODULE module ) {
             std::wstring path( 0x1000, L'\0' );
 
@@ -788,7 +827,7 @@ namespace devmp::tests {
                      && entry->BeginAddress == f.m_begin.value( )
                      && entry->EndAddress == f.m_end.value( )
                      && entry->UnwindData == f.m_unwind.value( )
-                     && image->function_begin( c_rva{ f.m_end.value( ) - 1 } ) == f.m_begin
+                     && image->function_begin( f.last( ) ) == f.m_begin
                      && image->function_begin( f.m_end ) != f.m_begin )
                     ++listed;
                 else
@@ -813,6 +852,7 @@ namespace devmp::tests {
         imports( );
         exports_by_number( );
         functions_in_one_another( );
+        functions_across_sections( );
         address_at_an_odd_place( );
         exports_as_loaded( "kernel32.dll", 50 );
         exports_as_loaded( "ntdll.dll", 0 ); // its names do not go by ordinals

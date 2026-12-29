@@ -54,7 +54,7 @@ namespace devmp::tests {
         auto lifted{ devirt::recovery::blocks::lift( *image, k_function, &callees, log, manner ) };
 
         if ( !lifted )
-            return { .m_why = "not recovered: " + lifted.error( ) };
+            return { .m_why = "not recovered: " + lifted.error( ).m_why };
 
         ( *lifted )->m_ends_exceptions = ends_exceptions;
 
@@ -88,7 +88,7 @@ namespace devmp::tests {
         } );
 
         if ( !made ) {
-            out.m_why = "judged: " + made.error( );
+            out.m_why = "judged: " + made.error( ).m_why;
         }
         else {
             out.m_code    = made->m_replacement.m_code.m_bytes;

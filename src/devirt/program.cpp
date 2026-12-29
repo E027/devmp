@@ -20,13 +20,14 @@
 #include "binary/windows/image_check.hpp"
 #include "devirt/code_search.hpp"
 #include "devirt/codegen/ir_writer.hpp"
-#include "devirt/function/analysis.hpp"
 #include "devirt/judge/choose.hpp"
+#include "devirt/recovery/refusal.hpp"
 #include "devirt/vmprotect/discover.hpp"
 #include "devirt/vmprotect/left_code.hpp"
 #include "devirt/vmprotect/native_code.hpp"
 #include "devirt/vmprotect/reach.hpp"
 #include "devirt/vmprotect/sections.hpp"
+#include "diagnostics/failure.hpp"
 #include "diagnostics/profile.hpp"
 #include "emulation/emulator.hpp"
 #include "emulation/emulator_pool.hpp"
@@ -290,12 +291,12 @@ namespace devmp::devirt {
             std::optional< judge::chosen_code_t > out{ };
 
             try {
-                if ( std::expected< judge::chosen_code_t, std::string > code{ find( ) } ) {
+                if ( std::expected< judge::chosen_code_t, recovery::refusal_t > code{ find( ) } ) {
                     out = *std::move( code );
                 }
                 else {
-                    report.m_why      = code.error( );
-                    report.m_callable = !report.m_why.starts_with( function::k_not_callable );
+                    report.m_why      = std::move( code.error( ).m_why );
+                    report.m_callable = code.error( ).is_callable( );
                 }
             }
             catch ( const std::exception& x ) {
@@ -375,6 +376,8 @@ namespace devmp::devirt {
 
                 report.m_rva = found[ i ].m_head_rva;
 
+                const diagnostics::c_task task{ std::format( "{:#x}", report.m_rva ) };
+
                 out.m_codes[ i ] = reported_code( report, options.m_partial, [ & ] {
                     return code_of( file, image, explorer, oracles, known, found[ i ], report.m_log );
                 } );
@@ -386,6 +389,8 @@ namespace devmp::devirt {
             } };
 
             const auto run_protected{ [ & ]( std::optional< emulation::c_emulator >& old_code, const std::size_t i ) {
+                const diagnostics::c_task task{ std::format( "{:#x}", found[ i ].m_head_rva ) };
+
                 try {
                     if ( !old_code )
                         old_code.emplace( image, emulation::e_call_mode::oracle );

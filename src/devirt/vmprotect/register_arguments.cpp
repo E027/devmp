@@ -23,13 +23,7 @@ namespace devmp::devirt::vmprotect {
             if ( i.m_mnemonic == e_mnemonic::nop || is_fixed( i ) )
                 return { };
 
-            // the decoder does not know what a system call reads, for example
-            const auto is_known{ i.m_mnemonic != e_mnemonic::other
-                                 || i.m_vector != arch::x64::e_vector_op::none
-                                 || i.m_x87 != arch::x64::e_x87::none
-                                 || i.m_computes };
-
-            return is_known && i.m_flow != e_control_flow::interrupt ? i.m_reads : c_register_set::every( );
+            return i.is_known( ) && i.m_flow != e_control_flow::interrupt ? i.m_reads : c_register_set::every( );
         }
 
         /// @brief the registers @p i leaves nothing of. an 8 or 16-bit write keeps the rest

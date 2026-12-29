@@ -105,9 +105,15 @@ namespace devmp::devirt::recovery {
                          || std::ranges::any_of( m_search.m_missing.m_reads, m_options.m_restart_on ) );
             }
 
+            /// @brief makes @p next the input that is traced next, even if it was waiting behind others already. once
+            ///        the model has an answer for it, it may well cover them too
             void queue( pending_t next ) {
-                if ( !std::ranges::contains( m_pending, next.m_args, &pending_t::m_args ) )
+                const auto waiting{ std::ranges::find( m_pending, next.m_args, &pending_t::m_args ) };
+
+                if ( waiting == m_pending.end( ) )
                     m_pending.push_back( std::move( next ) );
+                else
+                    std::rotate( waiting, waiting + 1, m_pending.end( ) );
             }
 
             [[nodiscard]] pending_t take_pending( ) {

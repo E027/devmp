@@ -166,7 +166,7 @@ namespace devmp::tests {
         return with_file( called( code ) );
     }
 
-    using chosen_t = std::expected< devirt::judge::chosen_code_t, std::string >;
+    using chosen_t = std::expected< devirt::judge::chosen_code_t, devirt::recovery::refusal_t >;
 
     [[nodiscard]] inline chosen_t chosen( const tested_t& of ) {
         emulation::c_emulator      explorer{ *of.m_image };

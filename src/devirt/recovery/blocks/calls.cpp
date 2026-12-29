@@ -260,8 +260,12 @@ namespace devmp::devirt::recovery::blocks {
 
         call.m_arguments = arguments( call, end );
 
-        if ( call.m_slot != binary::c_rva{ } && arch::is_vectorcall( call.m_import ) )
-            fail( std::format( "it calls {}, which takes whole vectors", call.m_import ) );
+        if ( call.m_slot != binary::c_rva{ } )
+            if ( auto why{ vmprotect::why_not_called( call.m_import ) }; !why.empty( ) ) {
+                m_refuses_call = true;
+
+                fail( std::move( why ) );
+            }
 
         pass_xmms( call );
 

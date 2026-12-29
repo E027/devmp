@@ -28,6 +28,9 @@ namespace devmp::devirt::vmprotect {
         ///        about what is there
         [[nodiscard]] arch::c_register_set whole_vectors( binary::c_rva at );
 
+        /// @brief whether the code at @p place uses the upper half of xmm0 too, which the call before it has left
+        [[nodiscard]] bool takes_vector( binary::c_rva place );
+
         /// @brief whether some way through the code at @p at leads into the VM
         [[nodiscard]] bool leads_to_vm( binary::c_rva at );
 

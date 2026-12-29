@@ -51,21 +51,6 @@ namespace devmp::devirt::vmprotect {
             return out;
         }
 
-        /// @brief the xmm registers @p i reads all 128 bits of. an operand that is only written does not count, though
-        ///        another one may read a part of the same register
-        [[nodiscard]] c_register_set whole_vectors_read_by( const instruction_t& i ) {
-            constexpr std::uint16_t k_whole{ 128 };
-
-            c_register_set out{ };
-
-            for ( const auto& op : i.operands( ) )
-                if ( const auto xmm{ op.m_register.xmm( ) };
-                     op.m_kind == e_operand_kind::reg && op.m_is_read && op.m_size >= k_whole && xmm )
-                    out |= c_register_set::xmm( *xmm );
-
-            return out;
-        }
-
         /// @brief whether the upper half of the result of @p i depends on nothing but the upper halves it reads
         [[nodiscard]] bool keeps_halves_apart( const instruction_t& i ) {
             using enum arch::x64::e_vector_op;
@@ -74,14 +59,6 @@ namespace devmp::devirt::vmprotect {
 
             return i.m_operands[ 0 ].m_kind == e_operand_kind::reg
                 && ( arch::x64::moves_whole( i.m_vector ) || std::ranges::contains( k_such, i.m_vector ) );
-        }
-
-        /// @brief whether @p i names whole registers but only reads their lower halves
-        [[nodiscard]] bool reads_lower_halves( const instruction_t& i ) {
-            using enum arch::x64::e_vector_op;
-            constexpr std::array k_such{ movlhps, punpcklbw, punpcklwd, punpckldq, punpcklqdq };
-
-            return std::ranges::contains( k_such, i.m_vector );
         }
 
         [[nodiscard]] bool is_argument( const arch::x64::register_t& r ) {
@@ -95,7 +72,8 @@ namespace devmp::devirt::vmprotect {
 
         /// @brief the registers whose values @p i really uses: neither one it only saves in memory nor one that does
         ///        not change its result
-        [[nodiscard]] c_register_set used_by( const instruction_t& i ) {
+        /// @param saves_vectors the function may put its xmm registers aside
+        [[nodiscard]] c_register_set used_by( const instruction_t& i, const bool saves_vectors ) {
             const auto& to{ i.m_operands[ 0 ] };
             const auto& from{ i.m_operands[ 1 ] };
 
@@ -107,7 +85,8 @@ namespace devmp::devirt::vmprotect {
             const auto is_move{ i.m_mnemonic == e_mnemonic::mov || arch::x64::moves_whole( i.m_vector ) };
 
             // a vector that goes where an argument points to is the answer of the function, nobody saves one there
-            const auto is_answer{ i.m_vector != arch::x64::e_vector_op::none && is_argument( to.m_base ) };
+            const auto is_answer{ i.m_vector != arch::x64::e_vector_op::none
+                                  && ( !saves_vectors || is_argument( to.m_base ) ) };
 
             if ( !is_move || is_answer || to.m_kind != e_operand_kind::memory || from.m_kind != e_operand_kind::reg )
                 return i.m_reads;
@@ -230,9 +209,11 @@ namespace devmp::devirt::vmprotect {
     /// @brief follows all ways through one body
     class c_taken_registers::c_walk {
     public:
-        c_walk( const emulation::c_program& image, const c_no_return& no_return ) noexcept
+        /// @param is_function it begins at a function, and not behind a call
+        c_walk( const emulation::c_program& image, const c_no_return& no_return, const bool is_function ) noexcept
             : m_image{ image },
-              m_no_return{ no_return } {}
+              m_no_return{ no_return },
+              m_begins_function{ is_function } {}
 
         [[nodiscard]] body_t run( const binary::c_rva begin ) && {
             constexpr std::size_t k_max_instructions{ 20'000 };
@@ -386,23 +367,24 @@ namespace devmp::devirt::vmprotect {
         /// @brief notes what @p i uses of @p given
         /// @return the upper halves behind it
         [[nodiscard]] c_upper_halves use( const instruction_t& i, const scenario_t& given ) {
-            // a copy is no use yet
-            const auto used{ copy_made_by( i ) ? c_register_set{ } : used_by( i ) };
-            const auto upper{ reads_lower_halves( i ) ? c_register_set{ }
-                                                      : given.m_halves.in( used & whole_vectors_read_by( i ) ) };
+            // a copy is no use yet. a function may put its arguments aside, but the number that a call has left is not
+            // stored with the rest of its register
+            const auto used{ copy_made_by( i ) ? c_register_set{ } : used_by( i, m_begins_function ) };
+            const auto upper{ given.m_halves.in( used & i.m_reads_upper ) };
             const auto stays_upper{ keeps_halves_apart( i ) };
 
             m_out.m_taken |= ( used & given.m_unwritten ) | ( stays_upper ? c_register_set{ } : upper );
 
             auto halves{ given.m_halves };
 
-            halves.put( i.m_writes.m_registers, stays_upper ? upper : c_register_set{ } );
+            halves.put( i.m_writes.m_registers, stays_upper ? upper : given.m_halves.in( i.m_upper_half_of ) );
 
             return halves;
         }
 
         const emulation::c_program& m_image;
         const c_no_return&          m_no_return;
+        const bool                  m_begins_function;
         std::vector< place_t >      m_to_do{ };
         body_t                      m_out{ };
         bool                        m_is_leaf{ true }; ///< it calls nothing and never moves rsp
@@ -415,7 +397,7 @@ namespace devmp::devirt::vmprotect {
         const auto [ body, is_new ]{ m_bodies.try_emplace( at ) };
 
         if ( is_new )
-            body->second = c_walk{ m_image, m_no_return }.run( at );
+            body->second = c_walk{ m_image, m_no_return, true }.run( at );
 
         return body->second;
     }
@@ -510,6 +492,15 @@ namespace devmp::devirt::vmprotect {
 
     c_register_set c_taken_registers::whole_vectors( const binary::c_rva at ) {
         return taken_by( at ) & argument_vectors( );
+    }
+
+    bool c_taken_registers::takes_vector( const binary::c_rva place ) {
+        const auto body{ c_walk{ m_image, m_no_return, false }.run( place ) };
+        const auto vector{ c_register_set::xmm( 0 ) };
+
+        return body.m_taken.meets( vector ) || std::ranges::any_of( body.m_calls, [ & ]( const body_t::call_t& call ) {
+                   return call.m_halves.in( whole_vectors( call.m_to ) ).meets( vector );
+               } );
     }
 
     bool c_taken_registers::leads_to_vm( const binary::c_rva at ) {

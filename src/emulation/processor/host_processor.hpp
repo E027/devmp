@@ -29,7 +29,7 @@ namespace devmp::emulation {
     class c_host_processor {
     public:
         /// @brief runs @p code, a single instruction that neither jumps nor uses rsp. memory it accesses is that of
-        ///        this process. false if this processor does not know it
+        ///        this process. false if it raises an exception, for example because this processor does not know it
         [[nodiscard]] bool run( std::span< const std::uint8_t > code, host_registers_t& registers );
 
     private:

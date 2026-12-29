@@ -17,6 +17,7 @@
 #include "devirt/judge/clobbers.hpp"
 #include "devirt/judge/compare.hpp"
 #include "devirt/judge/live_code.hpp"
+#include "devirt/judge/results.hpp"
 #include "devirt/judge/touched.hpp"
 #include "devirt/judge/variants.hpp"
 #include "devirt/vmprotect/callees.hpp"
@@ -211,6 +212,9 @@ namespace devmp::devirt::judge {
                         return std::unexpected(
                             "it may return a floating-point value: it changes xmm0, and no caller found reads rax" );
                 }
+
+                if ( auto why{ result_besides_xmm0( m_trial.m_image, m_trial.m_rva, m_kept ) }; !why.empty( ) )
+                    return std::unexpected( std::move( why ) );
 
                 if ( depends_on_circumstances( m_trial, m_reals ) )
                     return std::unexpected(

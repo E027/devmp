@@ -21,7 +21,6 @@ namespace devmp::emulation::windows {
 
         constexpr std::uint64_t k_trap_flag{ 0x100 };
 
-        constexpr std::uint32_t k_default_mxcsr{ 0x1F80 };
         constexpr std::uint32_t k_unwinding{ 0x2 };
         constexpr std::uint32_t k_target_unwind{ 0x20 };
 
@@ -74,7 +73,7 @@ namespace devmp::emulation::windows {
     void c_exceptions::write_context( const binary::c_address at, const binary::c_address rip ) {
         const auto&     machine{ m_process.machine( ) };
         const context_t context{ .m_flags  = 0x10001F, // CONTEXT_ALL
-                                 .m_mxcsr  = k_default_mxcsr,
+                                 .m_mxcsr  = arch::k_mxcsr,
                                  .m_cs     = 0x33,
                                  .m_ds     = 0x2B,
                                  .m_es     = 0x2B,
@@ -86,7 +85,7 @@ namespace devmp::emulation::windows {
                                  .m_gpr           = machine.gprs( ),
                                  .m_rip           = rip.value( ),
                                  .m_float_control = static_cast< std::uint16_t >( arch::k_x87_control ),
-                                 .m_float_mxcsr   = k_default_mxcsr,
+                                 .m_float_mxcsr   = arch::k_mxcsr,
                                  .m_xmm           = machine.xmms( ) };
 
         put( at, context );

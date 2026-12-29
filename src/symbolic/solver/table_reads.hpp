@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <optional>
 #include <set>
-#include <span>
 #include <vector>
 
 #include "symbolic/expr/compiled.hpp"
@@ -20,9 +19,10 @@ namespace devmp::symbolic::solver {
     ///       that still depends on them in the end is no result
     class c_table_reads {
     public:
-        struct entry_t {
-            std::uint64_t m_address{ };
-            c_bdd::ref_t  m_condition{ }; ///< where it is the one that is read
+        /// @brief the places that a load may read, all the same length
+        struct entries_t {
+            std::vector< std::uint64_t > m_addresses{ };
+            bits_t                       m_conditions{ }; ///< where each of them is the one that is read
         };
 
         /// @param first_free the variables from it on belong to nobody else
@@ -38,12 +38,12 @@ namespace devmp::symbolic::solver {
         [[nodiscard]] std::optional< bits_t > read( const bits_t& address, std::uint8_t size );
 
         /// @brief every place in the constant data that @p address may be. none as for read( )
-        [[nodiscard]] std::optional< std::vector< entry_t > > entries( const bits_t& address );
+        [[nodiscard]] std::optional< entries_t > entries( const bits_t& address );
 
-        /// @brief a value of @p width bits that is @p values[ i ] where @p entries[ i ] is read. an entry without a
-        ///        value counts as outside
+        /// @brief a value of @p width bits that is @p values[ i ] where entry i of @p entries is read. an entry without
+        ///        a value counts as outside
         [[nodiscard]] std::optional< bits_t > by_entry(
-            std::span< const entry_t > entries, const values_t& values, std::size_t width );
+            const entries_t& entries, const values_t& values, std::size_t width );
 
         /// @brief whether something that depends on @p variables depends on what is outside of the constant data
         [[nodiscard]] bool is_from_outside( const std::set< std::uint32_t >& variables ) const {

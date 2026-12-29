@@ -18,6 +18,7 @@
 #include "devirt/judge/choose.hpp"
 #include "devirt/judge/failing.hpp"
 #include "devirt/judge/moved_image.hpp"
+#include "devirt/judge/results.hpp"
 #include "devirt/judge/throws.hpp"
 #include "devirt/judge/varied_inputs.hpp"
 #include "devirt/model/effects.hpp"
@@ -282,8 +283,12 @@ namespace devmp::devirt::judge {
                     return std::unexpected(
                         std::format( "on none of {} inputs does it do the same twice, and end", inputs.size( ) ) );
 
-                if ( const auto what{ undetermined_result( m_image, m_rva, m_out.m_runs ) }; !what.empty( ) )
-                    return std::unexpected( std::format( "chance decides {}, and a caller reads it", what ) );
+                if ( auto why{ undetermined_result( m_image, m_rva, m_out.m_runs ) }; !why.empty( ) )
+                    return std::unexpected( std::move( why ) );
+
+                if ( std::ranges::any_of( m_out.m_runs, []( const known_run_t& r ) { return r.m_seen.m_by_vector; } ) )
+                    return std::unexpected(
+                        "it takes something in an xmm register that the convention passes nothing in" );
 
                 emulation::c_emulator_pool there{ m_image, m_workers, emulation::e_call_mode::elsewhere };
 
@@ -402,6 +407,11 @@ namespace devmp::devirt::judge {
 
                 if ( !differs.empty( ) )
                     return std::unexpected( "its code differs: " + differs );
+
+                if ( const auto r{ unshown_xmm_result( m_image, m_explorer, m_rva, m_out.m_runs ) } )
+                    return std::unexpected(
+                        std::format(
+                            "it leaves something in xmm{}, and no caller shows whether that is a result", *r ) );
 
                 m_out.m_judged = m_out.m_runs.size( );
 
@@ -672,7 +682,7 @@ namespace devmp::devirt::judge {
         };
 
         struct refused_t {
-            std::string                         m_why{ };
+            recovery::refusal_t                 m_refusal{ };
             std::vector< recovery::scenario_t > m_inputs{ }; ///< better inputs to start with, if it returned on none
         };
 
@@ -697,19 +707,19 @@ namespace devmp::devirt::judge {
             auto& f{ **found };
 
             if ( f.m_runs.empty( ) )
-                return std::unexpected( refused_t{ "no run of it shows what it does" } );
+                return std::unexpected( refused_t{ { "no run of it shows what it does" } } );
 
             const auto explored_ms{ diagnostics::profile::ms_since( begun ) };
 
             c_calling_judge judge{ file, image, explorer, oracles, rva, lifted, f, log };
 
             if ( auto known{ judge.watch( ) }; !known )
-                return std::unexpected( refused_t{ std::move( known.error( ) ), judge.inputs_by_the_code( ) } );
+                return std::unexpected( refused_t{ { std::move( known.error( ) ) }, judge.inputs_by_the_code( ) } );
 
             auto out{ judge.choose( ) };
 
             if ( !out )
-                return std::unexpected( refused_t{ std::move( out.error( ) ) } );
+                return std::unexpected( refused_t{ { std::move( out.error( ) ) } } );
 
             log.info(
                 "judge, calls: {} path(s) found in {:.1f} s, {} byte(s) of code, the same on {} run(s), {} of them "
@@ -722,7 +732,7 @@ namespace devmp::devirt::judge {
 
     } // namespace
 
-    std::expected< chosen_code_t, std::string > choose_calling_code(
+    std::expected< chosen_code_t, recovery::refusal_t > choose_calling_code(
         const binary::pe::c_file&                  file,
         const emulation::c_program&                image,
         c_emulator&                                explorer,
@@ -734,12 +744,13 @@ namespace devmp::devirt::judge {
 
         if ( const auto first{ out ? std::vector< recovery::scenario_t >{ } : std::move( out.error( ).m_inputs ) };
              !first.empty( ) ) {
-            log.debug( "calls: {}: begun again with {} input(s) by its code", out.error( ).m_why, first.size( ) );
+            log.debug(
+                "calls: {}: begun again with {} input(s) by its code", out.error( ).m_refusal.m_why, first.size( ) );
 
             out = code_judged_from( first, file, image, explorer, oracles, rva, lifted, log );
         }
 
-        return std::move( out ).transform_error( []( refused_t refused ) { return std::move( refused.m_why ); } );
+        return std::move( out ).transform_error( []( refused_t refused ) { return std::move( refused.m_refusal ); } );
     }
 
 } // namespace devmp::devirt::judge

@@ -1,6 +1,9 @@
 #include "callees.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <format>
 
 #include "arch/calling_convention.hpp"
 #include "arch/x64/decoder.hpp"
@@ -66,9 +69,21 @@ namespace devmp::devirt::vmprotect {
                  && follows_a_call( image, *rva ) );
     }
 
+    std::string why_not_called( const std::string_view name ) {
+        if ( arch::is_vectorcall( name ) )
+            return std::format( "it calls {}, which takes whole vectors", name );
+
+        // compilers give it the frame of its caller as well, and longjmp unwinds to that one. the new code has another
+        if ( name.contains( "setjmp" ) )
+            return std::format( "it calls {}, which comes back a second time", name );
+
+        return { };
+    }
+
     c_callees::c_callees( const emulation::c_program& image, const emulation::c_program* const before )
         : m_image{ image },
-          m_before{ before } {
+          m_before{ before },
+          m_names{ image } {
         for ( const auto& s : image.sections( ) )
             if ( is_program_code( s ) )
                 m_code.emplace_back( image.address_of( s.m_rva ), image.address_of( s.m_rva ) + s.m_virtual_size );
@@ -88,6 +103,10 @@ namespace devmp::devirt::vmprotect {
              || loses_return_address( m_image, *rva )
              || is_for_an_exception( *rva )
              || is_jumped_to( *rva, how ) )
+            return false;
+
+        // where the jump arrives, the name shows what it is
+        if ( const auto import{ m_names.jumps_to( *rva ) }; import && !why_not_called( *import ).empty( ) )
             return false;
 
         const std::scoped_lock lock{ m_mutex };
@@ -179,6 +198,39 @@ namespace devmp::devirt::vmprotect {
         } );
     }
 
+    c_register_set c_callees::xmms_read_by( const binary::c_address at ) {
+        const auto rva{ m_image.rva_of( at ) };
+
+        if ( !rva )
+            return { };
+
+        const std::scoped_lock lock{ m_mutex };
+
+        return remembered( m_xmms_read, *rva, [ & ] {
+            const c_callers callers{ m_image };
+            c_register_set  out{ };
+
+            for ( std::size_t k{ }; k < arch::c_calling_convention::k_registers; ++k )
+                if ( const auto xmm{ c_register_set::xmm( k ) }; callers.takes( *rva, xmm ) )
+                    out |= xmm;
+
+            return out;
+        } );
+    }
+
+    bool c_callees::gives_vector( const binary::c_address at ) {
+        const auto rva{ m_image.rva_of( at ) };
+
+        if ( !rva )
+            return false;
+
+        const std::scoped_lock lock{ m_mutex };
+
+        return std::ranges::any_of( c_callers{ m_image }.places_behind( *rva ), [ this ]( const binary::c_rva place ) {
+            return taken( ).takes_vector( place );
+        } );
+    }
+
     const c_no_return& c_callees::no_return( ) {
         if ( !m_no_return )
             m_no_return.emplace( m_image );
@@ -203,7 +255,7 @@ namespace devmp::devirt::vmprotect {
             const c_callers callers{ m_image };
 
             // what follows the call of a function that never returns does not read its result
-            const auto has_one{ ( callers.gives_seconds( ) || callers.second_taken( at ) )
+            const auto has_one{ ( callers.gives_seconds( ) || callers.is_read_behind( at, k_second ) )
                                 && !kept_at( at ).meets( k_second )
                                 && !no_return( ).names( ).contains( emulation::name_of( { .m_own = at } ) ) };
 

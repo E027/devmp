@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <set>
 #include <utility>
 
 #include "arch/x64/branches.hpp"
@@ -78,6 +79,10 @@ namespace devmp::devirt::vmprotect {
                 // the parts that its handler runs are named in a table only the handler can read
                 if ( !enter_everywhere( f ) && m_image.handler_of( f.m_begin ) )
                     read_branches( f.m_begin, f.m_end );
+
+                // what only exceptions run is still listed after the function around it got new code
+                if ( !is_run_by_exceptions( m_image, f.m_begin ) )
+                    enter_named_by_tables( f );
             }
 
             /// @brief whether the listed function at @p at is just a piece the protector left: it goes on in the VM and
@@ -139,6 +144,32 @@ namespace devmp::devirt::vmprotect {
                 }
             }
 
+            /// @brief an exception in @p function runs its catch blocks and destructors, which may have such tables
+            ///        too. the protector can have moved any of them into the VM
+            void enter_named_by_tables( const binary::pe::function_t& function ) {
+                std::vector to_do{ function };
+
+                while ( !to_do.empty( ) ) {
+                    const auto f{ to_do.back( ) };
+
+                    to_do.pop_back( );
+
+                    if ( !m_with_tables.insert( f.m_begin ).second )
+                        continue;
+
+                    for ( const auto at : named_by_tables_of( m_image, f ) ) {
+                        lead( f.m_begin, at );
+
+                        const auto* const listed{ m_image.pe( ).function_at( at ) };
+
+                        if ( listed != nullptr
+                             && listed->m_begin == at
+                             && !std::ranges::binary_search( m_replaced, at ) )
+                            to_do.push_back( *listed );
+                    }
+                }
+            }
+
             /// @brief the jmp at @p from goes to some unknown place of its function
             void jump_anywhere( const binary::c_rva from, const binary::c_rva next ) {
                 const auto& listed{ m_image.functions( ) };
@@ -182,7 +213,8 @@ namespace devmp::devirt::vmprotect {
             std::span< const binary::c_rva >            m_replaced;
             std::vector< const binary::pe::section_t* > m_code;
             c_splitter                                  m_splitter;
-            std::vector< bool >                         m_seen; ///< by the first byte of an instruction
+            std::vector< bool >                         m_seen;           ///< by the first byte of an instruction
+            std::set< binary::c_rva >                   m_with_tables{ }; ///< functions whose tables were followed
             std::vector< binary::c_rva >                m_to_do{ };
             reach_t                                     m_out{ };
         };

@@ -405,6 +405,7 @@ namespace devmp::devirt::recovery {
                  .m_gives_second = [ &callees ]( const binary::c_address at ) { return callees.gives_second( at ); },
                  .m_vectors      = [ &callees ]( const binary::c_address at ) { return callees.vectors_of( at ); },
                  .m_unread       = [ &callees ]( const binary::c_address at ) { return callees.unread_by( at ); },
+                 .m_xmms_read    = [ &callees ]( const binary::c_address at ) { return callees.xmms_read_by( at ); },
                  .m_passage_of =
                      [ &callees ]( const binary::c_address place, const binary::e_exception what ) {
                          return vmprotect::passage_at( callees.image( ), place, what );

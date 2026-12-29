@@ -272,6 +272,33 @@ namespace devmp::tests {
                 written_in_frame( takes_a_frame( false ) ) == std::set{ local, end - ( 2UZ * k_word ), end - k_word } );
         }
 
+        /// @brief a piece of the VM: it calls something with rsp above the place where it was entered, and then has its
+        ///        stack pointer even higher. run on its own it looks like a function
+        [[nodiscard]] bytes_t works_above( ) {
+            bytes_t code{ 0x55 }; // push rbp
+
+            plain( code, { 0x48, 0x83, 0xC4, 0x38 } );       // add rsp, 38h
+            plain( code, { 0x48, 0x8D, 0x4C, 0x24, 0xC0 } ); // lea rcx, [ rsp - 40h ]
+            plain( code, { 0x48, 0x89, 0x54, 0x24, 0xD8 } ); // mov [ rsp - 28h ], rdx
+            to( code, { 0xFF, 0x15 }, k_slots );
+            plain( code, { 0x48, 0x8B, 0xEC, 0x48, 0x83, 0xC5, 0xF8 } );       // mov rbp, rsp; add rbp, -8
+            plain( code, { 0x48, 0x83, 0xEC, 0x20 } );                         // sub rsp, 20h
+            plain( code, { 0x4C, 0x8D, 0x5D, 0x18 } );                         // lea r11, [ rbp + 18h ]
+            plain( code, { 0x4C, 0x89, 0x5D, 0x08, 0x4C, 0x8B, 0x5D, 0x08 } ); // it goes through [ rbp + 8 ]
+            plain( code, { 0x8B, 0xE9, 0x49, 0x8B, 0xEB } );                   // mov ebp, ecx; mov rbp, r11
+            plain( code, { 0x4C, 0x8D, 0x15, 0x03, 0x00, 0x00, 0x00 } );       // lea r10, [ next ]
+            plain( code, { 0x41, 0xFF, 0xE2 } );                               // jmp r10
+            plain( code, { 0x48, 0x83, 0xEC, 0x18, 0x5D, 0xC3 } );             // sub rsp, 18h; pop rbp; ret
+
+            return in_protector( called( code ) );
+        }
+
+        void check_above_its_stack( ) {
+            const auto made{ chosen( with_file( works_above( ) ) ) };
+
+            expect_equal( "a frame above the entry", made ? "" : made.error( ).m_why, "" );
+        }
+
         /// @brief flags that the VM leaves in a register are no result of the function
         void check_flags_left( ) {
             // pushfq; pop rax; ret, and with no flags in it: mov eax, 246h; ret
@@ -586,6 +613,83 @@ namespace devmp::tests {
             }
         }
 
+        /// @brief a function and another one that it calls inside the VM pass a number on. if both have new code, only
+        ///        the number of the first one has to be the same. the other call was compared with the second function
+        void check_passed_inside( ) {
+            constexpr std::uint8_t k_frame{ 0x28 };
+
+            const auto program_with{ []( const std::uint8_t passed, const std::uint8_t passed_inside ) {
+                const auto passes{ []( bytes_t& code, const std::uint8_t number ) {
+                    plain( code, { 0xB9, number, 0, 0, 0 } ); // mov ecx, number
+                    to( code, { 0xFF, 0x15 }, k_slots );
+                    plain( code, { 0x33, 0xC0, 0x48, 0x83, 0xC4, k_frame, 0xC3 } ); // xor eax, eax; add rsp, 28h; ret
+                } };
+
+                bytes_t code{ 0x48, 0x83, 0xEC, k_frame }; // sub rsp, 28h
+
+                to( code, { 0xE8 }, k_inner ); // call inner
+                passes( code, passed );
+
+                code.resize( k_inner - k_text, 0xCC );
+
+                plain( code, { 0x48, 0x83, 0xEC, k_frame } ); // inner: sub rsp, 28h
+                passes( code, passed_inside );
+
+                return emulation::c_program::load( in_protector( called( code ) ) );
+            } };
+
+            const auto before{ program_with( 1, 2 ) };
+
+            expect_true( "the program loads", before.has_value( ) );
+
+            if ( !before )
+                return;
+
+            const devirt::compared_t function{
+                .m_rva  = k_function,
+                .m_runs = watched_run(
+                    *before, { .m_arguments     = { 7 },
+                               .m_inner_entries = { { .m_function = before->address_of( binary::c_rva{ k_inner } ),
+                                                      .m_at       = before->address_of( binary::c_rva{ k_inner + 4 } ),
+                                                      .m_base     = arch::k_rsp,
+                                                      .m_return   = k_frame } } } ) };
+
+            const devirt::judge::calling_input_t input{ };
+            emulation::c_emulator_pool           oracles{ *before, 1, emulation::e_call_mode::oracle };
+
+            const devirt::compared_t inner{
+                .m_rva  = binary::c_rva{ k_inner },
+                .m_runs = devirt::judge::watch_calls( *before, oracles, binary::c_rva{ k_inner }, { &input, 1 } ) };
+
+            const auto calls_in{ []( const devirt::compared_t& f ) {
+                return f.m_runs.size( ) == 1 ? f.m_runs.front( ).m_seen.m_calls.size( ) : 0;
+            } };
+
+            expect_true( "both calls are seen, and the one", calls_in( function ) == 2 && calls_in( inner ) == 1 );
+
+            // another one that makes the same calls as the first one
+            const devirt::compared_t alike{ .m_rva = binary::c_rva{ k_ordinary }, .m_runs = function.m_runs };
+
+            using functions_t = std::vector< devirt::compared_t >;
+
+            const auto is_same{ [ & ]( const auto& after, const functions_t& functions ) {
+                return after
+                    && !std::ranges::contains(
+                           devirt::compare( *before, *after, functions, { }, false ), k_function,
+                           &devirt::difference_t::m_rva );
+            } };
+
+            expect_true( "a number passed inside", is_same( program_with( 1, 3 ), { function, inner } ) );
+            expect_true( "if that function was not replaced", !is_same( program_with( 1, 3 ), { function } ) );
+            expect_true(
+                "if its own runs do not show the call",
+                !is_same( program_with( 1, 3 ), { function, { .m_rva = inner.m_rva } } ) );
+            expect_true(
+                "if a third function calls it inside the VM too",
+                !is_same( program_with( 1, 3 ), { function, alike } ) );
+            expect_true( "a number of its own", !is_same( program_with( 3, 2 ), { function, inner, alike } ) );
+        }
+
         /// @brief a return address that is used as a value has to be right in the new code, even if it looks like a
         ///        leftover in a register
         void check_used_return_address( ) {
@@ -603,7 +707,7 @@ namespace devmp::tests {
             const auto by_runs{ chosen( made ) };
 
             expect_true(
-                "its return address given away, by runs", !by_runs && by_runs.error( ).contains( "argument 1" ) );
+                "its return address given away, by runs", !by_runs && by_runs.error( ).m_why.contains( "argument 1" ) );
 
             devirt::judge::calling_input_t input{ };
 
@@ -638,7 +742,9 @@ namespace devmp::tests {
         check_home_given_away( );
         check_last_argument( );
         check_frame_taken( );
+        check_above_its_stack( );
         check_read_or_not( );
+        check_passed_inside( );
         check_saved_inside( );
         check_entered_inside( );
         check_flags_left( );

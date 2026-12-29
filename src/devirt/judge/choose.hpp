@@ -14,6 +14,7 @@
 #include "devirt/judge/uncovered_code.hpp"
 #include "devirt/rebuild.hpp"
 #include "devirt/recovery/blocks/lift.hpp"
+#include "devirt/recovery/refusal.hpp"
 #include "diagnostics/journal.hpp"
 #include "emulation/emulator.hpp"
 #include "emulation/emulator_pool.hpp"
@@ -63,7 +64,7 @@ namespace devmp::devirt::judge {
     ///        the protected function
     /// @param lifted the function as recovered from its blocks, or null. its paths are then found by runs
     /// @return an error that says what is in the way or where the two differ
-    [[nodiscard]] std::expected< chosen_code_t, std::string > choose_calling_code(
+    [[nodiscard]] std::expected< chosen_code_t, recovery::refusal_t > choose_calling_code(
         const binary::pe::c_file&            file,
         const emulation::c_program&          image,
         emulation::c_emulator&               explorer,

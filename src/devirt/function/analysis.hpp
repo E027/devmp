@@ -6,7 +6,6 @@
 #include <expected>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "devirt/function/arguments.hpp"
@@ -14,6 +13,7 @@
 #include "devirt/model/native_function.hpp"
 #include "devirt/recovery/memory/native_memory.hpp"
 #include "devirt/recovery/paths/explore.hpp"
+#include "devirt/recovery/refusal.hpp"
 #include "devirt/vmprotect/discover.hpp"
 #include "diagnostics/journal.hpp"
 #include "emulation/emulator.hpp"
@@ -21,11 +21,6 @@
 #include "symbolic/expr/expr.hpp"
 
 namespace devmp::devirt::function {
-
-    using recovery::k_not_callable;
-
-    /// @brief the error of analyze if every run calls a function outside the program before it returns
-    inline constexpr std::string_view k_calls_out{ "it calls functions outside the program: " };
 
     /// @brief what is known of a function after its exploration
     struct analysis_t {
@@ -67,7 +62,7 @@ namespace devmp::devirt::function {
 
     /// @brief explores @p f on @p emu
     /// @return an error if there was nothing to explore. if the exploration itself failed, m_model has the error
-    [[nodiscard]] std::expected< std::unique_ptr< analysis_t >, std::string > analyze(
+    [[nodiscard]] std::expected< std::unique_ptr< analysis_t >, recovery::refusal_t > analyze(
         const emulation::c_program&     image,
         emulation::c_emulator&          emu,
         const vmprotect::vm_function_t& f,

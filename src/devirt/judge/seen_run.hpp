@@ -104,7 +104,7 @@ namespace devmp::devirt::judge {
             std::string                 m_import{ };
             binary::c_address           m_rsp{ };
             std::vector< seen_value_t > m_arguments{ };
-            std::vector< seen_value_t > m_xmms{ };
+            std::vector< seen_value_t > m_xmms{ }; ///< the lower halves, then the upper ones: known where they are used
             bool                        m_gives_second{ }; ///< emulation::outside_call_t::m_second is there
             seen_memory_t               m_memory{ };       ///< the words of memory changed so far
 
@@ -164,6 +164,7 @@ namespace devmp::devirt::judge {
         seen_value_t                  m_second{ .m_known = 0 }; ///< the second result, if the function has one
         std::array< seen_value_t, 2 > m_xmm0{ };                ///< low half first
         arch::c_register_set          m_kept{ };
+        arch::c_register_set          m_left{ }; ///< of xmm1 to xmm3, those that the function has filled itself
         emulation::disturbed_t        m_disturbed{ };
         std::uint64_t                 m_stack_moved{ }; ///< emulation::c_emulator::stack_moved
 
@@ -182,6 +183,10 @@ namespace devmp::devirt::judge {
         /// the path seems to depend on a number that the VM left on its stack. if the new code depends on such a number
         /// as well, the two cannot be compared
         bool m_by_left_over{ };
+
+        /// what it does depends on something in an xmm register that the convention passes nothing in, like the upper
+        /// half of an argument, or xmm1 behind a call. so it has another convention, or a function it calls has
+        bool m_by_vector{ };
     };
 
     /// @brief calls @p visit with every value of @p run that a comparison looks at

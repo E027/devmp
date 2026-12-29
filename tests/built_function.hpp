@@ -327,7 +327,7 @@ namespace devmp::tests {
 
         auto analyzed{ devirt::function::analyze( *out.m_image, emulator, function, log ) };
 
-        expect_equal( name + ": studied", analyzed ? "" : analyzed.error( ), "" );
+        expect_equal( name + ": studied", analyzed ? "" : analyzed.error( ).m_why, "" );
 
         if ( !analyzed )
             return out;
@@ -364,17 +364,27 @@ namespace devmp::tests {
               "[rsp+0xc0] of its caller" }, // mov dword [ rsp + 0C0h ], 0
             { "an argument it does not have",
               { 0xC7, 0x44, 0x24, 0x28, 0, 0, 0, 0 },
-              "[rsp+0x28] of its caller" },                                     // mov dword [ rsp + 28h ], 0
+              "[rsp+0x28] of its caller" }, // mov dword [ rsp + 28h ], 0
+            { "the rounding mode",
+              { 0x68, 0x80, 0x3F, 0, 0, 0x0F, 0xAE, 0x14, 0x24, 0x48, 0x8D, 0x64, 0x24, 0x08 },
+              "in mxcsr" }, // push 3F80h; ldmxcsr [ rsp ]; lea rsp, [ rsp + 8 ]
+            { "a variable of its thread",
+              { 0x65, 0xC7, 0x04, 0x25, 0x68, 0, 0, 0, 0x57, 0, 0, 0 },
+              "in the memory of its process" },                                 // mov dword gs:[ 68h ], 57h
             { "the home of rcx", { 0xC7, 0x44, 0x24, 0x08, 0, 0, 0, 0 }, { } }, // mov dword [ rsp + 8 ], 0
             { "a register put back", { 0x53, 0x33, 0xDB, 0x5B }, { } },         // push rbx; xor ebx, ebx; pop rbx
+            { "which floating-point exceptions there were",
+              { 0x68, 0xBF, 0x1F, 0, 0, 0x0F, 0xAE, 0x14, 0x24, 0x48, 0x8D, 0x64, 0x24, 0x08 },
+              { } }, // push 1FBFh; ldmxcsr [ rsp ]; lea rsp, [ rsp + 8 ]
         };
     }
 
     using calls_t = std::vector< devirt::judge::known_call_t >;
 
     /// @brief the rebuilt file with @p replacement, none if it cannot be loaded
+    /// @param made a made_t or tested_t
     [[nodiscard]] inline std::optional< emulation::c_program > rebuilt(
-        const made_t& made, const devirt::replacement_t& replacement, const binary::pe::section_t* vm = nullptr ) {
+        const auto& made, const devirt::replacement_t& replacement, const binary::pe::section_t* vm = nullptr ) {
         const auto file{ devirt::rebuild(
             *binary::pe::c_file::parse( made.m_file ), *made.m_image, std::array{ replacement }, vm ) };
         auto       image{ file ? emulation::c_program::load( file->m_file ) : std::unexpected( file.error( ) ) };

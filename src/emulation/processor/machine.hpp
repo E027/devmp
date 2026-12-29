@@ -52,6 +52,7 @@ namespace devmp::emulation {
         flags,
         gs_base,
         x87_control,
+        mxcsr,
     };
 
     using xmm_t = std::array< std::uint64_t, 2 >;

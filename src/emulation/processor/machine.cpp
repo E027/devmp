@@ -23,13 +23,14 @@ namespace devmp::emulation {
         static_assert( k_read == UC_PROT_READ && k_write == UC_PROT_WRITE && k_execute == UC_PROT_EXEC );
 
         /// @brief unicorn's numbers, in the order of e_register
-        constexpr std::array k_ids{ UC_X86_REG_RAX, UC_X86_REG_RCX,    UC_X86_REG_RDX,     UC_X86_REG_RBX,
-                                    UC_X86_REG_RSP, UC_X86_REG_RBP,    UC_X86_REG_RSI,     UC_X86_REG_RDI,
-                                    UC_X86_REG_R8,  UC_X86_REG_R9,     UC_X86_REG_R10,     UC_X86_REG_R11,
-                                    UC_X86_REG_R12, UC_X86_REG_R13,    UC_X86_REG_R14,     UC_X86_REG_R15,
-                                    UC_X86_REG_RIP, UC_X86_REG_RFLAGS, UC_X86_REG_GS_BASE, UC_X86_REG_FPCW };
+        constexpr std::array k_ids{ UC_X86_REG_RAX,  UC_X86_REG_RCX,    UC_X86_REG_RDX,     UC_X86_REG_RBX,
+                                    UC_X86_REG_RSP,  UC_X86_REG_RBP,    UC_X86_REG_RSI,     UC_X86_REG_RDI,
+                                    UC_X86_REG_R8,   UC_X86_REG_R9,     UC_X86_REG_R10,     UC_X86_REG_R11,
+                                    UC_X86_REG_R12,  UC_X86_REG_R13,    UC_X86_REG_R14,     UC_X86_REG_R15,
+                                    UC_X86_REG_RIP,  UC_X86_REG_RFLAGS, UC_X86_REG_GS_BASE, UC_X86_REG_FPCW,
+                                    UC_X86_REG_MXCSR };
 
-        static_assert( k_ids.size( ) == std::to_underlying( e_register::x87_control ) + std::size_t{ 1 } );
+        static_assert( k_ids.size( ) == std::to_underlying( e_register::mxcsr ) + std::size_t{ 1 } );
 
     } // namespace
 

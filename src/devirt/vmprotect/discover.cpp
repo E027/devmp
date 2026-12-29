@@ -332,16 +332,13 @@ namespace devmp::devirt::vmprotect {
 
             out.erase( std::ranges::unique( out ).begin( ), out.end( ) );
 
-            // pieces of the protector in the bodies of virtual functions
-            std::erase_if( out, [ & ]( const binary::c_rva c ) { return loses_return_address( image, c ); } );
+            // pieces of the protector in the bodies of virtual functions, and bytes that only look like a branch: they
+            // lead anywhere, also into the middle of an instruction
+            std::erase_if( out, [ & ]( const binary::c_rva c ) {
+                return image.whole_function_begin( c ).value_or( c ) != c || loses_return_address( image, c );
+            } );
 
             return out;
-        }
-
-        /// @brief whether @p steps, or with @p from the ones from that on, come to @p address
-        [[nodiscard]] bool goes_through(
-            const emulation::c_steps& steps, const binary::c_address address, const std::size_t from = 0 ) {
-            return std::ranges::contains( steps.addresses( ) | std::views::drop( from ), address );
         }
 
         /// @brief whether @p candidate is a piece of another one, whose run goes through it. one that is listed is a
@@ -355,26 +352,10 @@ namespace devmp::devirt::vmprotect {
 
             return std::ranges::any_of( all, [ & ]( const confirmed_t& other ) {
                 return other.m_path.contains( address )
-                    || ( !is_listed && &other != &candidate && goes_through( other.m_steps, address, 1 ) );
+                    || ( !is_listed
+                         && &other != &candidate
+                         && std::ranges::contains( other.m_steps.addresses( ) | std::views::drop( 1 ), address ) );
             } );
-        }
-
-        /// @brief the candidates of @p all that the run of @p function goes through
-        [[nodiscard]] std::vector< binary::c_rva > pieces_of(
-            const emulation::c_program& image, const std::vector< confirmed_t >& all, const confirmed_t& function ) {
-            std::vector< binary::c_rva > out{ };
-
-            for ( const auto& other : all ) {
-                const auto head{ other.m_function.m_head_rva };
-                const auto address{ image.address_of( head ) };
-
-                if ( &other != &function
-                     && ( !image.is_called_at( head ) || function.m_path.contains( address ) )
-                     && goes_through( function.m_steps, address ) )
-                    out.push_back( head );
-            }
-
-            return out;
         }
 
     } // namespace
@@ -414,14 +395,9 @@ namespace devmp::devirt::vmprotect {
 
         std::vector< vm_function_t > out{ };
 
-        for ( const auto& candidate : confirmed ) {
-            if ( is_piece( image, confirmed, candidate ) )
-                continue;
-
-            auto& function{ out.emplace_back( candidate.m_function ) };
-
-            function.m_inner = pieces_of( image, confirmed, candidate );
-        }
+        for ( const auto& candidate : confirmed )
+            if ( !is_piece( image, confirmed, candidate ) )
+                out.push_back( candidate.m_function );
 
         return out;
     }

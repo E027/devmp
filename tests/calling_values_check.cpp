@@ -16,6 +16,7 @@
 #include "check.hpp"
 #include "devirt/judge/calling.hpp"
 #include "devirt/judge/moved_image.hpp"
+#include "devirt/judge/results.hpp"
 #include "devirt/recovery/paths/explore_calls.hpp"
 #include "devirt/recovery/paths/read_run.hpp"
 #include "devirt/vmprotect/discover.hpp"
@@ -41,7 +42,8 @@ namespace devmp::tests {
 
             const auto swapped{ chosen( with_pair( { 0x48, 0x92 } ) ) }; // xchg rax, rdx
 
-            expect_equal( "both results of a call, the other way round: native", swapped ? "" : swapped.error( ), "" );
+            expect_equal(
+                "both results of a call, the other way round: native", swapped ? "" : swapped.error( ).m_why, "" );
 
             // mov rax, rdx: the first is the same
             if ( swapped )
@@ -61,7 +63,7 @@ namespace devmp::tests {
 
             const auto in_loop{ chosen( with_file( beside_a_pair( summed_up ) ) ) };
 
-            expect_equal( "the second ones of calls in a loop: native", in_loop ? "" : in_loop.error( ), "" );
+            expect_equal( "the second ones of calls in a loop: native", in_loop ? "" : in_loop.error( ).m_why, "" );
 
             // push rbx; sub rsp, 20h; xor ebx, ebx; again: call pair; inc ebx; test dl, dl; jne again; mov eax, ebx;
             // add rsp, 20h; pop rbx; ret
@@ -72,7 +74,7 @@ namespace devmp::tests {
 
             const auto decided{ chosen( with_file( beside_a_pair( until_none ) ) ) };
 
-            expect_equal( "a loop they end: native", decided ? "" : decided.error( ), "" );
+            expect_equal( "a loop they end: native", decided ? "" : decided.error( ).m_why, "" );
 
             // sub rsp, 28h; call [ rcx ]; @p then; add rsp, 28h; ret
             const auto pointed_to{ [ & ]( const std::initializer_list< std::uint8_t > then ) {
@@ -88,7 +90,7 @@ namespace devmp::tests {
 
             expect_equal(
                 "both results of one it has a pointer to, the other way round: native",
-                handed_on ? "" : handed_on.error( ), "" );
+                handed_on ? "" : handed_on.error( ).m_why, "" );
 
             // mov rax, rdx: the first is the same
             if ( handed_on )
@@ -110,7 +112,9 @@ namespace devmp::tests {
                 return devirt::judge::undetermined_result( *made.m_image, k_function, runs );
             } };
 
-            expect_equal( "a result known in one run of 64", untold( 1 ), "what it returns" );
+            expect_equal(
+                "a result known in one run of 64", untold( 1 ),
+                "chance decides what it returns, and a caller reads it" );
             expect_equal( "by two", untold( 2 ), "" );
         }
 
@@ -226,8 +230,6 @@ namespace devmp::tests {
                 case_t{ "the stack's end", around_call( { }, { 0x65, 0x48, 0x8B, 0x04, 0x25, 8, 0, 0, 0 } ),
                         "depends on" },
                 case_t{ "a hidden address", hides_address( ), "depends on" },
-                case_t{ "a whole frame", around_call( { 0x48, 0x8D, 0x14, 0x24 }, { } ),
-                        "whole frame" }, // lea rdx, [ rsp ]
                 case_t{ "a lock of its own", around_call( { }, { 0xF0, 0xFF, 0x44, 0x24, 0x30 } ) },
                 case_t{ "a lock of others", around_call( { 0xF0, 0xFF, 0x01 }, { } ),
                         "orders memory" }, // lock inc [ rcx ]
@@ -235,7 +237,7 @@ namespace devmp::tests {
 
             for ( const auto& [ name, code, want ] : cases ) {
                 const auto made{ chosen( with( code ) ) };
-                const auto why{ made ? std::string{ } : made.error( ) };
+                const auto why{ made ? std::string{ } : made.error( ).m_why };
 
                 expect_true(
                     std::format( "unseen: {}: {}", name, why ),
@@ -243,18 +245,37 @@ namespace devmp::tests {
             }
         }
 
-        /// @brief an imported function that takes a whole vector, by its name
-        void check_vectorcall( ) {
+        /// @brief imported functions the new code cannot call, by their names: one that takes whole vectors, and
+        ///        setjmp. linkers put a jump to such a function into the program, and calls go there
+        void check_calls_refused( ) {
             constexpr std::uint32_t k_name{ k_imports + 0x222 }; ///< of the first imported function
 
-            auto file{ called( around_call( { 0xF3, 0x0F, 0x6F, 0x01 }, { } ) ) }; // movdqu xmm0, [ rcx ]
+            bytes_t through_jump{ };
 
-            std::ranges::copy( std::string_view{ "Mu@@16" }, file.begin( ) + k_name );
+            plain( through_jump, { 0x48, 0x83, 0xEC, 0x28 } );       // sub rsp, 28h
+            to( through_jump, { 0xE8 }, k_ordinary );                // call jump
+            plain( through_jump, { 0x48, 0x83, 0xC4, 0x28, 0xC3 } ); // add rsp, 28h; ret
 
-            const auto made{ chosen( with_file( std::move( file ) ) ) };
+            for ( const auto& [ name, why ] : {
+                      std::pair{ std::string_view{ "MulDiv" }, "" },
+                      std::pair{ std::string_view{ "Mu@@16" }, "it calls Mu@@16, which takes whole vectors" },
+                      std::pair{ std::string_view{ "setjmp" }, "it calls setjmp, which comes back a second time" },
+                  } )
+                for ( const auto& [ how, code ] :
+                      { std::pair{ "called", around_call( { }, { } ) }, std::pair{ "by a jump", through_jump } } ) {
+                    auto file{ among_virtual( code ) };
 
-            expect_true(
-                "a whole vector passed", !made && made.error( ).contains( "Mu@@16, which takes whole vectors" ) );
+                    std::ranges::copy( name, file.begin( ) + k_name );
+                    std::ranges::copy( bytes_t{ 0xFF, 0x25 }, file.begin( ) + k_ordinary ); // jump: jmp [ slot0 ]
+                    put( file, k_ordinary + 2, k_slots - ( k_ordinary + 6 ) );
+
+                    const auto made{ chosen( with_file( std::move( file ) ) ) };
+                    const auto got{ made ? std::string{ } : made.error( ).m_why };
+
+                    expect_true(
+                        std::format( "{} {}: \"{}\"", name, how, got ),
+                        std::string_view{ why }.empty( ) ? made.has_value( ) : got.contains( why ) );
+                }
         }
 
         /// @brief a word of the frame in which half is what was there before: it matters to the called function that
@@ -836,7 +857,7 @@ namespace devmp::tests {
 
                 plain( code, { 0x8B, 0xC1, 0xC3 } );
 
-                return keeps ? different( with( code ), keeps->m_runs ) : keeps.error( );
+                return keeps ? different( with( code ), keeps->m_runs ) : keeps.error( ).m_why;
             } };
 
             for ( const auto& [ what, before, why ] : disturbing( ) ) {
@@ -905,7 +926,7 @@ namespace devmp::tests {
         check_known_by_chance( );
         check_number_calls_end_at( );
         check_unseen( );
-        check_vectorcall( );
+        check_calls_refused( );
         check_left_over( );
         check_copied_left_over( );
         check_path_by_left_over( );

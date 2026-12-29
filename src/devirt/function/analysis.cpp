@@ -27,8 +27,10 @@ namespace devmp::devirt::function {
     namespace {
 
         using emulation::c_emulator;
+        using recovery::refusal_t;
+
         using names_t    = std::set< std::string >;
-        using analyzed_t = std::expected< std::unique_ptr< analysis_t >, std::string >;
+        using analyzed_t = std::expected< std::unique_ptr< analysis_t >, refusal_t >;
 
         constexpr const auto&   k_argument_names{ arch::k_win64.register_names( ) };
         constexpr std::size_t   k_registers{ k_argument_names.size( ) };
@@ -143,7 +145,7 @@ namespace devmp::devirt::function {
             }
 
             /// @brief does the replays. an error if the function does not return
-            [[nodiscard]] std::expected< void, std::string > look( ) {
+            [[nodiscard]] std::expected< void, refusal_t > look( ) {
                 const auto run{ call( m_e.m_arguments ) };
 
                 m_f.m_log.debug(
@@ -152,7 +154,7 @@ namespace devmp::devirt::function {
                     kind_of( 3 ) );
 
                 if ( !run.m_error.empty( ) )
-                    return std::unexpected( std::string{ k_not_callable } + run.m_error );
+                    return recovery::not_callable( run.m_error );
 
                 tell( run.m_result );
                 name_reads( run.m_result );
@@ -759,7 +761,7 @@ namespace devmp::devirt::function {
                 if ( out )
                     ( *out )->m_calls = std::move( called );
                 else if ( !called.empty( ) )
-                    return std::unexpected( std::string{ k_calls_out } + called );
+                    return recovery::refused( "it calls functions outside the program: " + called );
 
                 return out;
             }
@@ -778,8 +780,8 @@ namespace devmp::devirt::function {
                 auto out{ explore_with_memory( first_call_t::with( m_arguments, e_fill::words ) ) };
 
                 for ( const auto fill : { e_fill::zeros, e_fill::ones } )
-                    if ( !out && out.error( ).starts_with( k_not_callable ) ) {
-                        m_f.m_log.debug( "{}; again, with other values", out.error( ) );
+                    if ( !out && !out.error( ).is_callable( ) ) {
+                        m_f.m_log.debug( "{}; again, with other values", out.error( ).m_why );
 
                         out = explore_with_memory( first_call_t::with( m_arguments, fill ) );
                     }
@@ -795,10 +797,10 @@ namespace devmp::devirt::function {
                     auto call{ returning( m_f.m_emulator, m_f.m_rva, first, m_f.m_log ) };
 
                     if ( !call )
-                        return std::unexpected( std::string{ k_not_callable } + call.error( ) );
+                        return recovery::not_callable( call.error( ) );
 
                     if ( changes == k_max_changes )
-                        return std::unexpected( "what it takes for a pointer depends on the call" );
+                        return recovery::refused( "what it takes for a pointer depends on the call" );
 
                     first = std::move( *call );
 
@@ -833,7 +835,7 @@ namespace devmp::devirt::function {
             }
 
             /// @brief explores from call @p first on with the memory it has
-            [[nodiscard]] std::expected< explored_t, std::string > explore_from( const first_call_t& first ) const {
+            [[nodiscard]] std::expected< explored_t, refusal_t > explore_from( const first_call_t& first ) const {
                 explored_t out{ std::make_unique< analysis_t >( ) };
                 auto&      e{ *out.m_analysis };
 
@@ -851,7 +853,7 @@ namespace devmp::devirt::function {
                 look.name_found( named, first.some_null( ) );
 
                 if ( named.values( ).empty( ) && !first.some_null( ) )
-                    return std::unexpected( "no input used" );
+                    return recovery::refused( "no input used" );
 
                 set_options( e, first, look );
 
@@ -929,7 +931,7 @@ namespace devmp::devirt::function {
                 if ( found && ( *found )->m_model )
                     return std::move( *found );
 
-                m_f.m_log.info( "  in vain: {}", found ? ( *found )->m_model.error( ) : found.error( ) );
+                m_f.m_log.info( "  in vain: {}", found ? ( *found )->m_model.error( ) : found.error( ).m_why );
 
                 return nullptr;
             }
@@ -988,7 +990,7 @@ namespace devmp::devirt::function {
 
     } // namespace
 
-    std::expected< std::unique_ptr< analysis_t >, std::string > analyze(
+    std::expected< std::unique_ptr< analysis_t >, recovery::refusal_t > analyze(
         const emulation::c_program&     image,
         emulation::c_emulator&          emu,
         const vmprotect::vm_function_t& f,

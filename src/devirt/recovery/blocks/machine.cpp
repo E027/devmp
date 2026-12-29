@@ -1615,7 +1615,7 @@ namespace devmp::devirt::recovery::blocks {
 
                 m_xmm[ low ] = made.m_value[ 0 ];
 
-                if ( !by.m_keeps_upper_half )
+                if ( !by.m_upper_half_of.has_xmm( r ) )
                     m_xmm[ low + 1 ] = made.m_value[ 1 ];
 
                 m_now.m_upper[ low ] = m_now.m_upper[ low + 1 ] = k_none;
@@ -1703,6 +1703,9 @@ namespace devmp::devirt::recovery::blocks {
 
         if ( dec.m_flow != e_control_flow::none )
             fail( "it has a jump that is not modelled" );
+
+        if ( !dec.is_known( ) )
+            fail( "it has an instruction that is not modelled" );
 
         const auto& writes{ dec.m_writes };
 

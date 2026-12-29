@@ -17,7 +17,6 @@
 #include "devirt/recovery/paths/call_inputs.hpp"
 #include "devirt/recovery/paths/call_pieces.hpp"
 #include "devirt/recovery/paths/call_values.hpp"
-#include "devirt/recovery/paths/explore.hpp"
 #include "devirt/recovery/paths/input_variation.hpp"
 #include "devirt/recovery/paths/leftovers.hpp"
 #include "devirt/recovery/paths/lent_memory.hpp"
@@ -33,8 +32,6 @@
 namespace devmp::devirt::recovery {
 
     namespace {
-
-        constexpr std::string_view k_length_of_a_run{ "it has too many paths: a loop whose length only a run shows" };
 
         using emulation::c_emulator;
         using model::c_effect_tree;
@@ -99,7 +96,7 @@ namespace devmp::devirt::recovery {
                   m_log{ log },
                   m_leftovers{ arena( ), m_heads, left } {}
 
-            [[nodiscard]] std::expected< std::unique_ptr< calling_function_t >, std::string > explore( ) {
+            [[nodiscard]] std::expected< std::unique_ptr< calling_function_t >, refusal_t > explore( ) {
                 if ( const auto done{ search( ) }; !done )
                     return std::unexpected( done.error( ) );
 
@@ -112,7 +109,7 @@ namespace devmp::devirt::recovery {
             /// @brief whatever the search found, complete or not. the explorer cannot be used after this
             [[nodiscard]] std::unique_ptr< calling_function_t > sample( ) {
                 if ( const auto done{ search( ) }; !done )
-                    m_log.debug( "calls: sampled only: {}", done.error( ) );
+                    m_log.debug( "calls: sampled only: {}", done.error( ).m_why );
 
                 if ( const auto length{ m_out->m_runs.empty( ) && m_long ? length_of( *m_long ) : std::nullopt } ) {
                     m_out->m_runs.push_back( { .m_given = *m_long } );
@@ -176,7 +173,7 @@ namespace devmp::devirt::recovery {
                 return std::nullopt;
             }
 
-            using added_t = std::expected< bool, std::string >; ///< whether the run ended
+            using added_t = std::expected< bool, refusal_t >; ///< whether the run ended
 
             /// @brief runs the inputs the caller gave
             [[nodiscard]] added_t begin_with_first( ) {
@@ -236,8 +233,7 @@ namespace devmp::devirt::recovery {
                     done = add( first, true );
 
                     // a loop from the first argument to the second may never get there unless they are equal
-                    if ( done ? *done
-                              : !done.error( ).starts_with( k_not_callable ) && done.error( ) != k_length_of_a_run )
+                    if ( done ? *done : done.error( ).m_kind == refusal_t::e_kind::usual )
                         break;
                 }
 
@@ -245,9 +241,14 @@ namespace devmp::devirt::recovery {
             }
 
             /// @brief finds every path through the function, or says why it cannot
-            [[nodiscard]] std::expected< void, std::string > search( ) {
-                if ( const auto done{ m_first.empty( ) ? begin( ) : begin_with_first( ) }; !done || !*done )
-                    return std::unexpected( done ? "a run of it does not end" : done.error( ) );
+            [[nodiscard]] std::expected< void, refusal_t > search( ) {
+                const auto begun{ m_first.empty( ) ? begin( ) : begin_with_first( ) };
+
+                if ( !begun )
+                    return std::unexpected( begun.error( ) );
+
+                if ( !*begun )
+                    return refused( "a run of it does not end" );
 
                 m_steps = 0;
 
@@ -256,17 +257,17 @@ namespace devmp::devirt::recovery {
                         return std::unexpected( closed.error( ) );
                 } while ( vary( ) );
 
-                if ( !m_failed.empty( ) )
-                    return std::unexpected( m_failed );
+                if ( m_failed )
+                    return std::unexpected( *m_failed );
 
                 if ( !m_returns )
-                    return std::unexpected( std::string{ k_not_callable } + "no run of it comes back" );
+                    return not_callable( "no run of it comes back" );
 
                 if ( const auto known{ all_known( ) }; !known )
                     return std::unexpected( known.error( ) );
 
                 if ( const auto back{ comes_back_elsewhere( ) } )
-                    return std::unexpected( *back + " comes back on one input and does not on another" );
+                    return refused( *back + " comes back on one input and does not on another" );
 
                 m_log.debug(
                     "calls: {} run(s) of {} steps in all, {} step(s) in the tree, {} place(s) come back to, {} "
@@ -321,7 +322,9 @@ namespace devmp::devirt::recovery {
 
                 while ( true ) {
                     if ( out_of_budget( ) )
-                        return std::unexpected( std::string{ k_length_of_a_run } );
+                        return refused(
+                            "it has too many paths: a loop whose length only a run shows",
+                            refusal_t::e_kind::too_many_paths );
 
                     given.m_no_return = m_no_return;
 
@@ -336,9 +339,9 @@ namespace devmp::devirt::recovery {
 
                     // not one instruction of it could be fetched
                     if ( run.m_result.m_steps.empty( ) )
-                        return std::unexpected( failed( run ) );
+                        return failed( run );
 
-                    auto recorded{ learned ? std::unexpected( std::string{ } ) : describe( run, given ) };
+                    auto recorded{ learned ? refused( { } ) : describe( run, given ) };
 
                     if ( learned || m_heads.take_changed( ) ) {
                         if ( auto done{ retrace_all( ) }; !done ) {
@@ -436,13 +439,13 @@ namespace devmp::devirt::recovery {
 
             /// @brief changes @p given so that the pointer @p run failed at leads somewhere. an error if the run failed
             ///        for another reason, or at the same place as the one @p before
-            [[nodiscard]] std::expected< void, std::string > follow_pointer(
+            [[nodiscard]] std::expected< void, refusal_t > follow_pointer(
                 const c_emulator::partial_t& run, scenario_t& given, failed_at_t& before ) {
                 const failed_at_t now{ run.m_fault.m_address, run.m_result.m_steps.size( ) };
 
                 // the last change did not help
                 if ( std::exchange( before, now ) == now )
-                    return std::unexpected( failed( run ) );
+                    return failed( run );
 
                 const auto again{
                     [ this ]( const scenario_t& other ) { return run_unrecorded( other, k_max_steps ); } };
@@ -451,7 +454,7 @@ namespace devmp::devirt::recovery {
 
                 if ( !other ) {
                     m_endless = has_no_end( other.error( ), run );
-                    return std::unexpected( other.error( ).empty( ) ? failed( run ) : std::move( other.error( ) ) );
+                    return other.error( ).empty( ) ? failed( run ) : refused( std::move( other.error( ) ) );
                 }
 
                 given = *std::move( other );
@@ -460,7 +463,7 @@ namespace devmp::devirt::recovery {
             }
 
             /// @brief walks every run once more with what is known now about its loops, and builds the tree anew
-            [[nodiscard]] std::expected< void, std::string > retrace_all( ) {
+            [[nodiscard]] std::expected< void, refusal_t > retrace_all( ) {
                 const auto givens{ m_out->m_runs
                                    | std::views::transform( &recorded_run_t::m_given )
                                    | std::ranges::to< std::vector >( ) };
@@ -469,7 +472,7 @@ namespace devmp::devirt::recovery {
 
                 do {
                     if ( ++m_retraced > k_max_retraces || m_steps > k_max_steps_in_all )
-                        return std::unexpected( "what its loops change does not settle" );
+                        return refused( "what its loops change does not settle" );
 
                     m_out->m_tree = { };
                     m_out->m_runs.clear( );
@@ -539,9 +542,9 @@ namespace devmp::devirt::recovery {
             }
 
             /// @brief why @p run did not end. if no run did, there is probably no function here
-            [[nodiscard]] std::string failed( const c_emulator::partial_t& run ) const {
-                return m_out->m_runs.empty( ) ? std::string{ k_not_callable } + run.m_error
-                                              : std::format( "a run of it fails: {}", run.m_error );
+            [[nodiscard]] std::unexpected< refusal_t > failed( const c_emulator::partial_t& run ) const {
+                return m_out->m_runs.empty( ) ? not_callable( run.m_error )
+                                              : refused( std::format( "a run of it fails: {}", run.m_error ) );
             }
 
             struct walked_t {
@@ -550,7 +553,7 @@ namespace devmp::devirt::recovery {
             };
 
             /// @brief the effects of @p run. m_last has them even if the run did not end
-            [[nodiscard]] std::expected< walked_t, std::string > describe(
+            [[nodiscard]] std::expected< walked_t, refusal_t > describe(
                 const c_emulator::partial_t& run, const scenario_t& given ) {
                 walked_t out{ };
 
@@ -586,21 +589,21 @@ namespace devmp::devirt::recovery {
                 m_last = out.m_last;
 
                 if ( !read.m_error.empty( ) )
-                    return std::unexpected( std::move( read.m_error ) );
+                    return refused( std::move( read.m_error ) );
 
                 // for a sample it is enough that the inputs were understood
                 if ( const auto& walk{ read.m_walk };
                      m_search == e_search::sample ? !walk.faithful_as_sample( ) : !walk.faithful( ) ) {
                     const auto& check{ walk.verification( ) };
 
-                    return std::unexpected(
+                    return refused(
                         std::format(
                             "a run of it is not understood: {}",
                             check.m_first.empty( ) ? "the walk ended early" : check.m_first.front( ) ) );
                 }
 
                 if ( !cleaned )
-                    return std::unexpected( std::move( cleaned.error( ) ) );
+                    return refused( std::move( cleaned.error( ) ) );
 
                 return out;
             }
@@ -613,17 +616,17 @@ namespace devmp::devirt::recovery {
                                 || walked.m_run.m_trap == arch::e_trap::no_return )
                               && m_image.function_begin( m_rva ) == m_rva );
 
-                const auto pieces{ in_pieces( arena( ), std::move( walked.m_run ), walked.m_last ) };
+                auto pieces{ in_pieces( arena( ), std::move( walked.m_run ), walked.m_last ) };
 
                 if ( !pieces )
-                    return std::unexpected( pieces.error( ) );
+                    return refused( std::move( pieces.error( ) ) );
 
                 auto path{ tree( ).add( arena( ), *pieces, [ this ]( const symbolic::id_t a, const symbolic::id_t b ) {
                     return m_conditions.never_both( a, b );
                 } ) };
 
                 if ( !path )
-                    return std::unexpected( std::move( path.error( ) ) );
+                    return refused( std::move( path.error( ) ) );
 
                 const auto run{ m_out->m_runs.size( ) };
 
@@ -654,7 +657,7 @@ namespace devmp::devirt::recovery {
             }
 
             /// @brief looks for an input for every side that no run took. an error if there are too many
-            [[nodiscard]] std::expected< void, std::string > close( ) {
+            [[nodiscard]] std::expected< void, refusal_t > close( ) {
                 for ( index_t n{ }; n < tree( ).nodes( ).size( ); ++n ) {
                     if ( !is_open( n ) || m_given_up.contains( n ) )
                         continue;
@@ -704,7 +707,7 @@ namespace devmp::devirt::recovery {
                 return m_conditions.related_to_last( decided );
             }
 
-            using reached_t = std::expected< void, std::string >;
+            using reached_t = std::expected< void, refusal_t >;
 
             /// @brief finds an input that takes the other side of decision @p n, or proves that there is none
             [[nodiscard]] reached_t reach( const index_t n ) {
@@ -764,7 +767,7 @@ namespace devmp::devirt::recovery {
 
                 // a loop that is cut into pieces may leave a few open, which are closed when its runs are walked again
                 if ( tree( ).acted_before( n ) && ++m_unknown == k_max_unknown )
-                    return std::unexpected( unknown_after_call( why ) );
+                    return refused( unknown_after_call( why ) );
 
                 return { };
             }
@@ -832,7 +835,7 @@ namespace devmp::devirt::recovery {
                         return out;
 
                     if ( !done ) {
-                        why = done.error( );
+                        why = done.error( ).m_why;
                         break;
                     }
                 }
@@ -844,8 +847,8 @@ namespace devmp::devirt::recovery {
             /// @param known the generation of the tree before that run
             [[nodiscard]] std::optional< reached_t > settled(
                 const index_t n, const std::size_t known, const added_t& done ) const {
-                if ( !m_broken.empty( ) )
-                    return std::unexpected( m_broken );
+                if ( m_broken )
+                    return std::unexpected( *m_broken );
 
                 if ( m_generation != known )
                     return done || !out_of_budget( ) ? reached_t{ } : std::unexpected( done.error( ) );
@@ -889,7 +892,7 @@ namespace devmp::devirt::recovery {
                 const auto            each{ std::max( 3UZ, k_in_all / count ) };
 
                 for ( ; m_varied < count && tree( ).nodes( ).size( ) == known; ++m_varied )
-                    for ( std::size_t i{ }, ended{ }; ended < each && i < 3 * each && m_failed.empty( ); ++i ) {
+                    for ( std::size_t i{ }, ended{ }; ended < each && i < 3 * each && !m_failed; ++i ) {
                         const auto number{ m_varied * each + i };
 
                         // with many paths there are enough runs already
@@ -910,20 +913,20 @@ namespace devmp::devirt::recovery {
                             ++ended;
 
                         if ( m_generation != generation )
-                            return m_failed.empty( );
+                            return !m_failed;
                     }
 
-                return m_failed.empty( ) && tree( ).nodes( ).size( ) != known;
+                return !m_failed && tree( ).nodes( ).size( ) != known;
             }
 
             /// @brief whether every side is known, or nothing was done yet where one is not
-            [[nodiscard]] std::expected< void, std::string > all_known( ) const {
+            [[nodiscard]] std::expected< void, refusal_t > all_known( ) const {
                 for ( index_t n{ }; n < tree( ).nodes( ).size( ); ++n )
                     if ( is_open( n ) ) {
                         if ( tree( ).acted_before( n ) ) {
                             const auto why{ m_given_up.find( n ) };
 
-                            return std::unexpected(
+                            return refused(
                                 unknown_after_call( why != m_given_up.end( ) ? why->second : "no run went there" ) );
                         }
 
@@ -931,7 +934,7 @@ namespace devmp::devirt::recovery {
                     }
 
                 if ( std::ranges::contains( tree( ).nodes( ), arch::e_trap::cut, &c_effect_tree::node_t::m_trap ) )
-                    return std::unexpected( "it does not end, and what it does over and over is not one loop" );
+                    return refused( "it does not end, and what it does over and over is not one loop" );
 
                 return { };
             }
@@ -1006,21 +1009,20 @@ namespace devmp::devirt::recovery {
             bool                             m_endless{ }; ///< the last run had to be stopped
             std::optional< scenario_t >      m_long{ };    ///< the first input of such a run
             std::size_t m_rounds{ }; ///< how many of its calls to let through before it is stopped. 0 if it makes none
-            bool        m_may_fail{ }; ///< see add
-            std::string m_broken{ };   ///< why the tree could not be built anew. it is not complete then
-            std::string m_failed{ };   ///< what a varied run revealed
+            bool        m_may_fail{ };              ///< see add
+            std::optional< refusal_t > m_broken{ }; ///< why the tree could not be built anew. it is not complete then
+            std::optional< refusal_t > m_failed{ }; ///< what a varied run revealed
         };
 
     } // namespace
 
-    std::expected< std::unique_ptr< calling_function_t >, std::string > explore_calls(
+    std::expected< std::unique_ptr< calling_function_t >, refusal_t > explore_calls(
         const emulation::c_program& image,
         c_emulator&                 emulator,
         const binary::c_rva         rva,
         diagnostics::c_journal&     log ) {
-        std::expected< std::unique_ptr< calling_function_t >, std::string > out{ };
-
-        std::string why{ };
+        std::expected< std::unique_ptr< calling_function_t >, refusal_t > out{ };
+        std::optional< refusal_t >                                        first{ };
 
         vmprotect::c_callees callees{ image };
         const auto           own{ own_calls_of( callees ) };
@@ -1045,15 +1047,15 @@ namespace devmp::devirt::recovery {
 
             log.debug(
                 "calls: {}: {}", search == e_search::pieces ? "its loops as such" : "every round by itself",
-                out.error( ) );
+                out.error( ).m_why );
 
             if ( search == e_search::pieces )
-                why = out.error( );
+                first = out.error( );
         }
 
         // the first reason is the better one: by rounds there are nearly always too many paths
-        if ( !out && !why.empty( ) )
-            out = std::unexpected( std::move( why ) );
+        if ( !out && first )
+            out = std::unexpected( *std::move( first ) );
 
         emulator.set_recording( true );
 

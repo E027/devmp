@@ -13,7 +13,7 @@ namespace devmp::symbolic::solver {
         } );
     }
 
-    std::optional< std::vector< c_table_reads::entry_t > > c_table_reads::entries( const bits_t& address ) {
+    std::optional< c_table_reads::entries_t > c_table_reads::entries( const bits_t& address ) {
         if ( m_arena.constant_ranges( ).empty( ) )
             return std::nullopt;
 
@@ -24,8 +24,8 @@ namespace devmp::symbolic::solver {
             c_bdd::ref_t  m_condition{ };
         };
 
-        std::vector< entry_t > out{ };
-        std::vector< open_t >  left{ { .m_low_bits = address.size( ), .m_condition = m_care } };
+        entries_t             out{ };
+        std::vector< open_t > left{ { .m_low_bits = address.size( ), .m_condition = m_care } };
 
         while ( !left.empty( ) ) {
             const auto [ first, low, condition ]{ left.back( ) };
@@ -36,10 +36,12 @@ namespace devmp::symbolic::solver {
                 return std::nullopt;
 
             if ( low == 0 ) {
-                if ( out.size( ) == k_max_entries )
+                if ( out.m_addresses.size( ) == k_max_entries )
                     return std::nullopt;
 
-                out.push_back( { first, condition } );
+                out.m_addresses.push_back( first );
+                out.m_conditions.push_back( condition );
+
                 continue;
             }
 
@@ -62,19 +64,19 @@ namespace devmp::symbolic::solver {
     }
 
     std::optional< bits_t > c_table_reads::by_entry(
-        const std::span< const entry_t > entries, const values_t& values, const std::size_t width ) {
+        const entries_t& entries, const values_t& values, const std::size_t width ) {
         bits_t out( width, c_bdd::k_false );
         auto   inside{ c_bdd::k_false };
 
-        for ( const auto& [ entry, value ] : std::views::zip( entries, values ) ) {
+        for ( const auto& [ condition, value ] : std::views::zip( entries.m_conditions, values ) ) {
             if ( !value )
                 continue;
 
-            inside = m_bdd.lor( inside, entry.m_condition );
+            inside = m_bdd.lor( inside, condition );
 
             for ( std::size_t i{ }; i < width; ++i )
                 if ( ( *value >> i & 1 ) != 0 )
-                    out[ i ] = m_bdd.lor( out[ i ], entry.m_condition );
+                    out[ i ] = m_bdd.lor( out[ i ], condition );
 
             if ( m_bdd.overflow( ) )
                 return std::nullopt;

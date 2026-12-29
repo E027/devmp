@@ -5,7 +5,7 @@
 <rect x="300" y="32" width="12" height="12" rx="3" fill="#338ced"/><text x="318" y="43" fill="#efefef">the same programs now</text>
 <text x="116" y="94" text-anchor="end" fill="#efefef">C, C++, Rust</text>
 <path d="M130 68H728.2a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4H130z" fill="#e76624"/><text x="740.2" y="83" fill="#efefef">87%</text>
-<path d="M130 90H800.9a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4H130z" fill="#338ced"/><text x="812.9" y="105" fill="#efefef">98%</text>
+<path d="M130 90H801.4a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4H130z" fill="#338ced"/><text x="813.4" y="105" fill="#efefef">98%</text>
 <text x="116" y="158" text-anchor="end" fill="#efefef">Delphi</text>
 <path d="M130 132H632.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4H130z" fill="#e76624"/><text x="644.0" y="147" fill="#efefef">73%</text>
 <path d="M130 154H816.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4H130z" fill="#338ced"/><text x="828.0" y="169" fill="#efefef">100%</text>

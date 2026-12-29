@@ -16,7 +16,6 @@
 #include "devirt/judge/watched_run.hpp"
 #include "devirt/recovery/paths/call_inputs.hpp"
 #include "devirt/vmprotect/callees.hpp"
-#include "devirt/vmprotect/callers.hpp"
 #include "devirt/vmprotect/exceptions.hpp"
 #include "devirt/vmprotect/sections.hpp"
 #include "symbolic/expr/expr.hpp"
@@ -600,19 +599,8 @@ namespace devmp::devirt::judge {
         } );
     }
 
-    arch::c_register_set kept_in( const std::span< const known_run_t > known ) noexcept {
+    arch::c_register_set unchanged_in( const std::span< const known_run_t > known ) noexcept {
         auto out{ arch::k_win64.volatiles( ) };
-
-        // a function of another module may change any of them, the emulator just does not. for functions of the program
-        // itself it is known which ones they keep, and a caller of this one may count on that
-        const auto calls_out{ []( const known_run_t& k ) {
-            return std::ranges::any_of( k.m_seen.m_calls, []( const auto& c ) {
-                return !c.m_import.starts_with( emulation::k_own_prefix );
-            } );
-        } };
-
-        if ( std::ranges::any_of( known, calls_out ) )
-            return { };
 
         for ( const auto& k : known )
             if ( k.m_seen.m_trap == arch::e_trap::none )
@@ -621,42 +609,16 @@ namespace devmp::devirt::judge {
         return out;
     }
 
-    std::string undetermined_result(
-        const emulation::c_program& image, const binary::c_rva rva, const std::span< const known_run_t > known ) {
-        constexpr std::uint64_t k_low{ 0xFF }; ///< every result has at least these bits
-
-        /// a byte is equal by chance once in 256, more often with few runs
-        constexpr std::size_t k_one_in_by_chance{ 32 };
-
-        auto        kept{ arch::k_win64.volatiles( ) };
-        std::size_t comes_back{ };
-        std::size_t rax{ };
-        std::size_t second{ };
-
-        for ( const auto& run : known | std::views::transform( &known_run_t::m_seen ) )
-            if ( run.m_trap == arch::e_trap::none ) {
-                ++comes_back;
-
-                kept &= run.m_kept;
-                rax += ( run.m_rax.m_known & k_low ) != 0 ? 1U : 0U;
-                second += ( run.m_second.m_known & k_low ) != 0 ? 1U : 0U;
-            }
-
-        // a register that the function never changes holds something of its caller
-        const auto is_undefined{ [ & ]( const std::size_t known_in, const std::size_t r ) {
-            return known_in * k_one_in_by_chance < comes_back && !kept.has_gpr( r );
+    arch::c_register_set kept_in( const std::span< const known_run_t > known ) noexcept {
+        // a function of another module may change any of them, the emulator just does not. for functions of the program
+        // itself it is known which ones they keep, and a caller of this one may count on that
+        const auto calls_out{ []( const known_run_t& k ) {
+            return std::ranges::any_of( k.m_seen.m_calls, []( const auto& c ) {
+                return !c.m_import.starts_with( emulation::k_own_prefix );
+            } );
         } };
 
-        const vmprotect::c_callers callers{ image };
-
-        if ( is_undefined( rax, arch::k_win64.result( ) )
-             && callers.result_taken( rva ) == vmprotect::e_result::integer )
-            return "what it returns";
-
-        if ( is_undefined( second, arch::k_win64.second_result( ) ) && callers.second_taken( rva ) )
-            return "its second result";
-
-        return { };
+        return std::ranges::any_of( known, calls_out ) ? arch::c_register_set{ } : unchanged_in( known );
     }
 
     std::string difference_in_calls(

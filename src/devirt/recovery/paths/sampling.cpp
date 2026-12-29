@@ -19,6 +19,7 @@
 #include "arch/calling_convention.hpp"
 #include "devirt/model/run.hpp"
 #include "devirt/recovery/measure.hpp"
+#include "diagnostics/failure.hpp"
 #include "diagnostics/profile.hpp"
 #include "symbolic/expr/walk.hpp"
 
@@ -310,12 +311,15 @@ namespace devmp::devirt::recovery {
                 std::vector< measured_t >            measured_there( m_runners.size( ) );
                 std::vector< std::exception_ptr >    failed( m_runners.size( ) );
                 std::atomic< std::size_t >           next{ };
+                const std::string                    name{ diagnostics::current_task( ) };
 
                 {
                     std::vector< std::jthread > threads{ };
 
                     for ( std::size_t t{ }; t < m_runners.size( ); ++t )
                         threads.emplace_back( [ &, t ] {
+                            const diagnostics::c_task task{ name };
+
                             try {
                                 for ( auto i{ next++ }; i < inputs.size( ); i = next++ )
                                     out[ i ] = run_on( *m_runners[ t ], inputs[ i ] );

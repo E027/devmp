@@ -9,7 +9,6 @@
 #include <iterator>
 #include <map>
 #include <optional>
-#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -351,22 +350,10 @@ namespace devmp::devirt {
                 return handler ? binary::pe::c_cxx_function::read( m_image.pe( ), *handler ) : std::nullopt;
             }
 
-            /// @brief the C++ tables of the functions that have new code
-            [[nodiscard]] std::set< binary::c_rva > replaced_tables( ) const {
-                std::set< binary::c_rva > out{ };
-
-                for ( const auto& f : m_image.functions( ) )
-                    if ( std::ranges::contains( m_functions, f.m_begin, &replacement_t::m_rva ) )
-                        if ( const auto cxx{ cxx_function_at( f ) } )
-                            out.insert( cxx->table( ) );
-
-                return out;
-            }
-
             /// @brief writes the exception table behind the new code and returns where it is. none if the table of the
             ///        file can stay as it is
-            /// @param wipe leave out the entries of erased functions and of their catch blocks. the table they share
-            ///        names code in the VM, and IDA shows no try block in the whole file if it finds that gone
+            /// @param wipe leave out the entries of erased functions, and those whose C++ tables name erased code, like
+            ///        the ones of their catch blocks. IDA shows no try block in the whole file if it finds that gone
             /// @note the entries of the new code come last, because the table has to be sorted by address
             std::expected< std::optional< binary::pe::directory_t >, std::string > write_exceptions( const bool wipe ) {
                 const auto& file{ m_edit.original( ) };
@@ -390,15 +377,28 @@ namespace devmp::devirt {
                         entries.data( ), &file.bytes( )[ *at ], entries.size( ) * sizeof( binary::pe::function_t ) );
 
                 if ( wipe ) {
-                    const auto gone{ replaced_tables( ) };
+                    /// of the functions with new code, with their ends
+                    std::map< binary::c_rva, binary::c_rva > bodies{ };
+
+                    for ( const auto& f : m_functions )
+                        bodies.emplace( f.m_rva, end_of( m_image, f.m_rva ) );
+
+                    const auto is_erased{ [ & ]( const binary::c_rva rva ) {
+                        const auto next{ bodies.upper_bound( rva ) };
+                        return !stays( rva ) || ( next != bodies.begin( ) && rva < std::prev( next )->second );
+                    } };
+
+                    // a function with new code still begins at its old place, with a jump
+                    const auto leads_nowhere{
+                        [ & ]( const binary::c_rva rva ) { return is_erased( rva ) && !bodies.contains( rva ); } };
 
                     std::erase_if( entries, [ & ]( const binary::pe::function_t& f ) {
                         const auto cxx{ cxx_function_at( f ) };
 
-                        return !stays( f.m_begin )
+                        return is_erased( f.m_begin )
+                            || !stays( f.last( ) )
                             || !stays( f.m_unwind )
-                            || std::ranges::contains( m_functions, f.m_begin, &replacement_t::m_rva )
-                            || ( cxx && gone.contains( cxx->table( ) ) );
+                            || ( cxx && std::ranges::any_of( cxx->places_in_code( ), leads_nowhere ) );
                     } );
                 }
 

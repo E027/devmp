@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -12,6 +13,7 @@
 #include "symbolic/solver/bdd.hpp"
 #include "symbolic/solver/bit_vectors.hpp"
 #include "symbolic/solver/table_reads.hpp"
+#include "symbolic/solver/table_values.hpp"
 
 namespace devmp::symbolic::solver {
 
@@ -23,7 +25,12 @@ namespace devmp::symbolic::solver {
     class c_bit_blaster {
     public:
         /// @param symbols all that may occur in the expressions
-        c_bit_blaster( const c_arena& arena, symbols_t symbols, std::size_t max_nodes = c_bdd::k_usual_nodes );
+        /// @param table_values for one that is made anew for every question: what those before it had to compute
+        c_bit_blaster(
+            const c_arena&                    arena,
+            symbols_t                         symbols,
+            std::size_t                       max_nodes    = c_bdd::k_usual_nodes,
+            std::shared_ptr< c_table_values > table_values = nullptr );
 
         // m_tables refers to m_bdd
         c_bit_blaster( const c_bit_blaster& )            = delete;
@@ -101,11 +108,13 @@ namespace devmp::symbolic::solver {
         c_table_reads  m_tables;
         c_bdd::ref_t   m_care{ c_bdd::k_true };
 
+        std::shared_ptr< c_table_values > m_table_values{ };
+
         std::unordered_map< std::uint32_t, c_bdd::ref_t >   m_fixed{ }; ///< variables with one value where m_care holds
         std::unordered_map< id_t, std::optional< bits_t > > m_done{ };
 
         /// per load, see c_table_reads::entries
-        std::unordered_map< id_t, std::optional< std::vector< c_table_reads::entry_t > > > m_entries{ };
+        std::unordered_map< id_t, std::optional< c_table_reads::entries_t > > m_entries{ };
 
         std::unordered_map< id_t, id_t > m_only_load{ }; ///< k_many if there are others
     };

@@ -63,8 +63,9 @@ namespace devmp::devirt::replay {
 
         /// @brief notes the new @p rsp. everything below it is dead and is removed from @p cells
         void stack_at( const binary::c_address rsp, arch::x64::c_memory& cells ) {
-            if ( m_shared && rsp > m_frame )
-                raise_frame( std::min( rsp, emulation::c_emulator::k_entry_rsp ), cells );
+            // a piece of the VM that is run on its own may have its frame above the entry already
+            if ( const auto to{ std::min( rsp, emulation::c_emulator::k_entry_rsp ) }; m_shared && to > m_frame )
+                raise_frame( to, cells );
         }
 
         /// @brief forgets the frame in @p cells except for what a push saved there
