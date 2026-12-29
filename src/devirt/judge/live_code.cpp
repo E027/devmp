@@ -117,11 +117,17 @@ namespace devmp::devirt::judge {
         /// the registers to go on with after a fault in guarded code of this thread. null while none runs
         thread_local CONTEXT* g_back{ };
 
+        /// whether it has gone on with them. a local variable cannot tell: a compiler that does not know that
+        /// RtlCaptureContext returns twice takes it for unchanged, even a volatile one (MSVC 14.44)
+        thread_local bool g_faulted{ };
+
         LONG CALLBACK leave_guarded( EXCEPTION_POINTERS* const fault ) {
             if ( g_back == nullptr || fault->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION )
                 return EXCEPTION_CONTINUE_SEARCH;
 
             *fault->ContextRecord = *std::exchange( g_back, nullptr );
+
+            g_faulted = true;
 
             return EXCEPTION_CONTINUE_EXECUTION;
         }
@@ -136,16 +142,14 @@ namespace devmp::devirt::judge {
         if ( handler == nullptr )
             return std::nullopt;
 
-        volatile bool faulted{ };
-        CONTEXT       back{ };
+        CONTEXT back{ };
 
         RtlCaptureContext( &back );
 
-        if ( faulted )
+        if ( std::exchange( g_faulted, false ) )
             return std::nullopt;
 
-        faulted = true; // stays true if the call never returns
-        g_back  = &back;
+        g_back = &back;
 
         const auto rax{ ( *this )( arguments ) };
 
