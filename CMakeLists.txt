@@ -1,6 +1,6 @@
 cmake_minimum_required( VERSION 3.25 )
 
-project( devmp VERSION 0.1.0 LANGUAGES C CXX ASM_MASM )
+project( devmp VERSION 0.2.0 LANGUAGES C CXX ASM_MASM )
 
 if( NOT CMAKE_GENERATOR MATCHES "Multi-Config" )
     message( FATAL_ERROR "Use the presets: cmake --preset msvc or clang (Ninja Multi-Config)." )
