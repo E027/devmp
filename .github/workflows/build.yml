@@ -5,10 +5,10 @@ jobs:
   build:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: w1lliam1338/devmp
-          ref: 9d46b6e   # version 0.2.0
+          ref: 9d46b6ecca3883f2149110dfabe2bbd00a87a7fc   # version 0.2.0
           submodules: recursive
 
       - name: Configure and build
@@ -19,7 +19,7 @@ jobs:
           cmake --preset msvc || exit /b 1
           cmake --build --preset rel || exit /b 1
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: devmp-x64
           path: build/msvc/rel/devmp.exe
