@@ -1,0 +1,26 @@
+name: build-devmp
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: w1lliam1338/devmp
+          ref: 9d46b6e   # version 0.2.0
+          submodules: recursive
+
+      - name: Configure and build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VSDIR=%%i
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cmake --preset msvc || exit /b 1
+          cmake --build --preset rel || exit /b 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: devmp-x64
+          path: build/msvc/rel/devmp.exe
+          if-no-files-found: error
