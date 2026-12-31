@@ -77,7 +77,7 @@ namespace devmp::devirt::recovery::blocks {
         m_flags = any_flags( );
     }
 
-    std::vector< caller_t > c_static_machine::callers( ) const {
+    std::vector< caller_t > c_static_machine::callers( ) {
         const auto top{ number( m_gpr[ arch::k_rsp ] ) };
         const auto place{ top ? number_at( binary::c_address{ *top } ) : std::nullopt };
 
@@ -91,7 +91,7 @@ namespace devmp::devirt::recovery::blocks {
         return callers_of( by );
     }
 
-    std::vector< caller_t > c_static_machine::callers_of( caller_t of ) const {
+    std::vector< caller_t > c_static_machine::callers_of( caller_t of ) {
         constexpr std::size_t k_max{ 32 };
 
         for ( std::vector< caller_t > out{ }; out.size( ) < k_max; ) {
@@ -107,7 +107,7 @@ namespace devmp::devirt::recovery::blocks {
 
             out.push_back( of );
 
-            const auto back{ word_at( of.m_end ) };
+            const auto back{ plain_word_at( of.m_end ) };
 
             if ( is_own_return_address( m_arena, back ) || is_handler_return( m_arena, back ) )
                 return out;
@@ -118,11 +118,11 @@ namespace devmp::devirt::recovery::blocks {
                 break;
 
             for ( const auto& [ r, from ] : kept->m_gprs )
-                of.m_gpr[ r ] = word_at( of.m_frame + from );
+                of.m_gpr[ r ] = plain_word_at( of.m_frame + from );
 
             for ( const auto& [ r, from ] : kept->m_xmms )
                 for ( std::size_t half{ }; half < 2; ++half )
-                    of.m_xmm[ ( 2UZ * r ) + half ] = word_at( of.m_frame + from + half * k_word );
+                    of.m_xmm[ ( 2UZ * r ) + half ] = plain_word_at( of.m_frame + from + half * k_word );
 
             of.m_place              = binary::c_address{ *place };
             of.m_gpr[ arch::k_rsp ] = m_arena.constant( of.m_end.value( ) + k_word, k_word );
@@ -157,10 +157,10 @@ namespace devmp::devirt::recovery::blocks {
                 out.m_gpr[ r ] = k_none;
 
         for ( const auto& [ r, where ] : kept->m_gprs )
-            out.m_gpr[ r ] = word_at( from + registers->source_of( where ) );
+            out.m_gpr[ r ] = plain_word_at( from + registers->source_of( where ) );
 
         out.m_place              = binary::c_address{ *place };
-        out.m_gpr[ arch::k_rsp ] = word_at( from + registers->m_rsp );
+        out.m_gpr[ arch::k_rsp ] = plain_word_at( from + registers->m_rsp );
 
         return out;
     }
@@ -263,6 +263,9 @@ namespace devmp::devirt::recovery::blocks {
 
         const auto from{ failing( ) };
         auto       by{ from ? callers_of( *from ) : std::vector< caller_t >{ } };
+
+        if ( by.empty( ) && from && runs_into_another( from->m_place ) )
+            return std::nullopt;
 
         if ( by.empty( ) ) {
             // this may be the VM reading its bytecode, and that cannot fail. but after a join it may not show any more

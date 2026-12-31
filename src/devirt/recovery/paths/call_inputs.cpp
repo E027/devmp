@@ -366,6 +366,13 @@ namespace devmp::devirt::recovery {
         for ( const auto& site : std::exchange( given.m_no_return.m_sites, { } ) )
             given.m_no_return.m_sites.insert( { site.m_name, there.of( site.m_returns_to ) } );
 
+        for ( auto& frame : given.m_taken_frames ) {
+            frame.m_at = there.of( frame.m_at );
+
+            for ( auto& [ r, value ] : frame.m_registers )
+                value = there.of( value );
+        }
+
         if ( given.m_throws )
             given.m_throws->m_object = there.of( given.m_throws->m_object );
 
@@ -439,6 +446,7 @@ namespace devmp::devirt::recovery {
         emulator.set_failing( given.m_fails ? &*given.m_fails : nullptr );
         emulator.end_own_calls( &own );
         emulator.set_inner_entries( given.m_inner_entries );
+        emulator.set_taken_frames( given.m_taken_frames );
         emulator.set_xmm_arguments( &given.m_xmms );
 
         auto out{ emulator.call_partial( rva, given.m_arguments, max_steps, scratch, patches ) };
@@ -451,6 +459,7 @@ namespace devmp::devirt::recovery {
         emulator.set_failing( nullptr );
         emulator.end_own_calls( nullptr );
         emulator.set_inner_entries( { } );
+        emulator.set_taken_frames( { } );
         emulator.set_xmm_arguments( nullptr );
         emulator.set_joined_pages( { } );
 

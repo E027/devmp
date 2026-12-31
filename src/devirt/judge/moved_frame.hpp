@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "binary/address.hpp"
@@ -33,9 +34,14 @@ namespace devmp::devirt::judge {
     public:
         c_moved_frame( ) = default;
 
-        c_moved_frame( const std::optional< calling_input_t::taken_t >& memory, const std::uint64_t stack_moved )
+        /// @param possible the distances a part of the frame can have moved by. empty if it can be any
+        c_moved_frame(
+            const std::optional< calling_input_t::taken_t >& memory,
+            const std::uint64_t                              stack_moved,
+            std::vector< std::uint64_t >                     possible )
             : m_memory{ memory },
-              m_stack_moved{ stack_moved } {}
+              m_stack_moved{ stack_moved },
+              m_possible{ std::move( possible ) } {}
 
         /// @brief the addresses that follow are from @p call of the known run, null for its end
         void look_at( const seen_run_t::call_t* const call ) noexcept { m_call = call; }
@@ -76,6 +82,7 @@ namespace devmp::devirt::judge {
 
         std::optional< calling_input_t::taken_t > m_memory{ };
         std::uint64_t                             m_stack_moved{ };
+        std::vector< std::uint64_t >              m_possible{ };
         bool                                      m_gives_arguments{ }; ///< an address in the caller's part was seen
         std::optional< std::uint64_t >            m_taken{ };
         std::optional< std::uint64_t >            m_rest{ };

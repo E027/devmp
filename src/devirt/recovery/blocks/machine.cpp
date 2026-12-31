@@ -665,6 +665,8 @@ namespace devmp::devirt::recovery::blocks {
         m_cur_dec = &dec;
         m_jumped  = false;
 
+        m_taken_frame.reset( );
+
         if ( const auto taken{ m_now.m_stack_pointers.empty_from( dec ) } )
             empty_frame( *taken );
 
@@ -802,7 +804,7 @@ namespace devmp::devirt::recovery::blocks {
     id_t c_static_machine::load_stack( const binary::c_address at, const std::uint8_t size ) {
         fill_unwritten( at, size );
 
-        return m_demanded.whole( m_arena.extract( m_now.m_stack.load( m_arena, at, size ), size ) );
+        return m_demanded.whole( m_arena.extract( read_stack( m_arena, m_now.m_stack, at, size ), size ) );
     }
 
     void c_static_machine::store_stack( const binary::c_address at, const id_t value, const std::uint8_t size ) {
@@ -1201,8 +1203,23 @@ namespace devmp::devirt::recovery::blocks {
             store( address_of( op ), value.id( ), static_cast< std::uint8_t >( op.m_size / 8 ) );
         }
         else if ( const auto r{ op.m_register.gpr( ) } ) {
-            write_reg( *r, value.id( ) );
+            write_register( *r, value );
         }
+    }
+
+    void c_static_machine::write_register( const arch::x64::gpr_view_t view, const c_value value ) {
+        auto& held{ m_gpr[ view.m_index ] };
+
+        // in the VM the registers of the processor are not those of the function. and sil, 0F0h aligns an address, that
+        // is how the VM makes room for itself
+        if ( const auto is_in_vm{ m_now.m_bytecode != binary::c_address{ } };
+             !is_in_vm
+             && view.m_bits <= 16
+             && m_cur_dec->m_mnemonic != arch::x64::e_mnemonic::bit_and
+             && is_stack_address( m_arena, held ) )
+            held = rest_of_address( m_arena, held );
+
+        c_machine_base::write_register( view, value );
     }
 
     c_value c_static_machine::read_xmm( const std::uint8_t reg, const std::uint8_t half ) {

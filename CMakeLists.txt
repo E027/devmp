@@ -1,6 +1,6 @@
 cmake_minimum_required( VERSION 3.25 )
 
-project( devmp VERSION 0.2.0 LANGUAGES C CXX ASM_MASM )
+project( devmp VERSION 0.2.1 LANGUAGES C CXX ASM_MASM )
 
 if( NOT CMAKE_GENERATOR MATCHES "Multi-Config" )
     message( FATAL_ERROR "Use the presets: cmake --preset msvc or clang (Ninja Multi-Config)." )
@@ -33,7 +33,7 @@ add_library( devmp_warnings INTERFACE )
 target_compile_options( devmp_warnings INTERFACE
     $<$<COMPILE_LANGUAGE:C,CXX>:/W4;/WX;/external:W0;/permissive-;/utf-8;/Zc:__cplusplus>
     $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/external:anglebrackets>
-    $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-Wno-unused-command-line-argument> )
+    $<$<COMPILE_LANG_AND_ID:CXX,Clang>:-Wno-unused-command-line-argument;-Wno-missing-designated-field-initializers> )
 
 target_compile_definitions( devmp_warnings INTERFACE
     $<$<COMPILE_LANGUAGE:C,CXX>:NOMINMAX;WIN32_LEAN_AND_MEAN> )

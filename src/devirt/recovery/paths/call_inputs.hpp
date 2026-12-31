@@ -49,6 +49,14 @@ namespace devmp::devirt::recovery {
 
         /// where functions are called inside the VM, this one or others: such junk is there each time
         std::vector< emulation::inner_entry_t > m_inner_entries{ };
+        std::vector< emulation::taken_frame_t > m_taken_frames{ }; ///< and there
+
+        /// @brief forgets what is known of calls by their number. it is only right as long as the function takes the
+        ///        same path
+        void forget_numbered_calls( ) noexcept {
+            m_seconds.clear( );
+            m_no_return.m_call = 0;
+        }
     };
 
     /// @brief a run that came to its end

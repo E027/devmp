@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <set>
+#include <vector>
 
 #include "arch/registers.hpp"
 #include "arch/x64/decoder.hpp"
@@ -313,14 +315,28 @@ namespace devmp::devirt::vmprotect {
     bool leads_to_vm( const emulation::c_program& image, const binary::c_rva at ) {
         constexpr std::size_t k_max_instructions{ 64 };
 
-        auto rva{ at };
+        std::set< binary::c_rva >    seen{ };
+        std::vector< binary::c_rva > to_do{ at };
+        auto                         is_reached{ false };
 
-        for ( std::size_t n{ }; n < k_max_instructions && image.is_code( rva ); ++n ) {
-            if ( is_protector_code( image, rva ) )
-                return true;
+        // the protector also branches between its pieces on conditions. all ways have to go there then
+        while ( !to_do.empty( ) ) {
+            const auto rva{ to_do.back( ) };
+
+            to_do.pop_back( );
+
+            if ( is_protector_code( image, rva ) ) {
+                is_reached = true;
+                continue;
+            }
+
+            if ( !seen.insert( rva ).second )
+                continue;
 
             // a function, and that comes back
-            if ( rva != at && image.is_called_at( rva ) )
+            if ( seen.size( ) > k_max_instructions
+                 || !image.is_code( rva )
+                 || ( rva != at && image.is_called_at( rva ) ) )
                 return false;
 
             const auto i{ instruction_at( image, rva ) };
@@ -331,18 +347,22 @@ namespace devmp::devirt::vmprotect {
             const auto next{ rva + i->m_length };
             const auto to{ target_of( *i, next ) };
 
-            // nobody but the protector branches there on a condition
-            if ( i->m_flow == e_control_flow::conditional_branch )
-                return to && is_protector_code( image, *to );
-
             // through a pointer, which may lead anywhere
             if ( i->m_flow != e_control_flow::none && !to )
                 return false;
 
-            rva = to.value_or( next );
+            if ( i->m_flow == e_control_flow::conditional_branch ) {
+                // nobody else does so
+                if ( is_protector_code( image, *to ) )
+                    return true;
+
+                to_do.push_back( next );
+            }
+
+            to_do.push_back( to.value_or( next ) );
         }
 
-        return false;
+        return is_reached;
     }
 
     binary::c_rva filter_behind( const emulation::c_program& image, const binary::c_rva at ) {

@@ -77,6 +77,15 @@ namespace devmp::devirt::judge {
         return run.m_xmm0[ m_index ];
     }
 
+    std::vector< std::uint64_t > c_run_comparison::moves_of_rsp( const seen_run_t& was, const seen_run_t& now ) {
+        std::vector out{ now.m_stack_moved };
+
+        for ( const auto& [ before, here ] : std::views::zip( was.m_calls, now.m_calls ) )
+            out.push_back( here.m_rsp - before.m_rsp );
+
+        return out;
+    }
+
     std::string c_run_comparison::difference( const arch::c_register_set kept ) {
         const auto& was{ m_known.m_seen };
 

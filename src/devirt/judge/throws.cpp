@@ -111,8 +111,7 @@ namespace devmp::devirt::judge {
                 input.m_calls.resize( std::min( input.m_calls.size( ), index + 1 ) );
                 input.m_given.m_throws = { index, end, ( c_emulator::k_scratch + k_object ).value( ) };
 
-                // the count of calls is only right without the exception
-                input.m_given.m_no_return.m_call = 0;
+                input.m_given.forget_numbered_calls( );
 
                 put_object( input.m_given, kind );
 

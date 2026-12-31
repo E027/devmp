@@ -232,23 +232,23 @@ namespace devmp::devirt {
             return binary::pe::c_file::parse( std::move( editor ).finish( ) );
         }
 
-        /// @brief moves @p file to the usual base of linkers if its own is a power of two. none if it is not, or if the
-        ///        file cannot be moved
-        /// @note functions compute with powers of two and with one less than these, for example to extend a sign. such
-        ///       a number would be mistaken for an address in the image
-        [[nodiscard]] std::optional< binary::pe::c_file > moved_off_a_number(
-            const binary::pe::c_file& file, const emulation::c_program& image ) {
-            constexpr binary::c_address k_usual{ 0x1'4000'0000 };
+    } // namespace
 
-            const auto fields{ image.relocations( ) };
+    std::optional< binary::pe::c_file > moved_off_a_number(
+        const binary::pe::c_file& file, const emulation::c_program& image ) {
+        constexpr binary::c_address k_usual{ 0x1'4000'0000 };
 
-            if ( !std::has_single_bit( file.base( ).value( ) ) || !fields || fields->empty( ) )
-                return std::nullopt;
+        const auto fields{ image.relocations( ) };
 
-            auto out{ rebased( file, k_usual ) };
+        if ( !std::has_single_bit( file.base( ).value( ) ) || !fields || fields->empty( ) )
+            return std::nullopt;
 
-            return out ? std::optional{ *std::move( out ) } : std::nullopt;
-        }
+        auto out{ rebased( file, k_usual ) };
+
+        return out ? std::optional{ *std::move( out ) } : std::nullopt;
+    }
+
+    namespace {
 
         [[nodiscard]] std::expected< result_t, std::string > moved_back(
             result_t result, const binary::c_address base ) {

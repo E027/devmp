@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -63,6 +64,13 @@ namespace devmp::devirt {
     /// @brief the functions of @p found that @p options does not exclude
     [[nodiscard]] std::vector< vmprotect::vm_function_t > chosen(
         std::vector< vmprotect::vm_function_t > found, const options_t& options );
+
+    /// @brief moves @p file to the usual base of linkers if its own is a power of two. none if it is not, or if the
+    ///        file cannot be moved
+    /// @note functions compute with powers of two and with one less than these, for example to extend a sign. such a
+    ///       number would be mistaken for an address in the image
+    [[nodiscard]] std::optional< binary::pe::c_file > moved_off_a_number(
+        const binary::pe::c_file& file, const emulation::c_program& image );
 
     /// @brief replaces the virtualized functions of @p file, which is mapped as @p image, by native code
     /// @param done called for every finished function, from the thread that has worked on it. never by two threads at

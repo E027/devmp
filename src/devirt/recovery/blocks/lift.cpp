@@ -59,6 +59,7 @@ namespace devmp::devirt::recovery::blocks {
         /// @brief what the failed attempts have shown about a function
         struct hints_t {
             separators_t           m_separators{ }; ///< what keeps paths apart whose join lost a number
+            std::set< location_t > m_halved{ };     ///< see c_separation::halved
             std::set< location_t > m_idle{ };       ///< see c_vm_entry::idle
             shared_t    m_shares_early{ };          ///< the part of the stack that has to be shared from the beginning
             no_return_t m_no_return{ };
@@ -88,7 +89,7 @@ namespace devmp::devirt::recovery::blocks {
                   m_known{ manner.m_others },
                   m_hints{ std::move( hints ) },
                   m_machine{ arena, image, callees, m_hints.m_no_return },
-                  m_parts{ arena, m_machine },
+                  m_parts{ arena, m_machine, m_hints.m_halved },
                   m_separation{ arena, m_machine, m_parts, m_blocks, m_hints.m_separators },
                   m_vm_entry{ arena, m_machine, function, m_hints.m_idle },
                   m_calling{ callees != nullptr },
@@ -138,6 +139,8 @@ namespace devmp::devirt::recovery::blocks {
                 if ( const auto& call{ m_machine.learned( ) }; call && out.m_no_return.m_sites.insert( *call ).second )
                     return out;
 
+                out.m_halved.insert_range( m_separation.halved( ) );
+
                 out.m_separators   = m_separation.separators( );
                 out.m_idle         = m_vm_entry.idle( );
                 out.m_shares_early = m_shares_early;
@@ -164,6 +167,18 @@ namespace devmp::devirt::recovery::blocks {
                 return out;
             }
 
+            /// @brief after a success: see lifted_function_t::m_taken_frames
+            [[nodiscard]] std::vector< emulation::taken_frame_t > taken_frames( ) const {
+                std::vector< emulation::taken_frame_t > out{ };
+
+                for ( block_index_t b{ }; b < m_blocks.size( ); ++b )
+                    for ( const auto& n : m_blocks[ b ].m_nodes )
+                        for ( const auto& taken : n.m_taken_frames )
+                            add_frame( out, taken );
+
+                return out;
+            }
+
             /// @brief see not_lifted_t::m_is_final
             [[nodiscard]] bool refuses_call( ) const noexcept { return m_machine.refuses_call( ); }
 
@@ -175,6 +190,19 @@ namespace devmp::devirt::recovery::blocks {
             [[nodiscard]] std::size_t runs( ) const noexcept { return m_runs; }
 
         private:
+            /// @brief paths that are kept apart may take more or less memory at the same place. what all of them take
+            ///        is added
+            static void add_frame(
+                std::vector< emulation::taken_frame_t >& frames, const emulation::taken_frame_t& taken ) {
+                const auto of{
+                    []( const emulation::taken_frame_t& f ) { return std::tie( f.m_at, f.m_base, f.m_registers ); } };
+
+                if ( const auto known{ std::ranges::find( frames, of( taken ), of ) }; known != frames.end( ) )
+                    known->m_size = std::min( known->m_size, taken.m_size );
+                else
+                    frames.push_back( taken );
+            }
+
             [[nodiscard]] place_t here( ) {
                 const auto& separators{ m_separation.separators( ) };
 
@@ -384,6 +412,9 @@ namespace devmp::devirt::recovery::blocks {
                 }
 
                 m_machine.step( *dec );
+
+                if ( const auto& taken{ m_machine.taken_frame( ) } )
+                    r.m_nodes[ n ].m_taken_frames.push_back( *taken );
 
                 take_caught( r.m_nodes[ n ] );
 
@@ -836,10 +867,15 @@ namespace devmp::devirt::recovery::blocks {
             if ( tree ) {
                 out->m_tree              = *std::move( tree );
                 out->m_inner_entries     = lifter.inner_entries( );
+                out->m_taken_frames      = lifter.taken_frames( );
                 out->m_forgets_addresses = lifter.forgets_addresses( );
                 out->m_meets_others      = meets_others;
                 out->m_returns           = lifter.returns( );
+                out->m_comes_back        = out->m_returns;
                 out->m_unwinder          = vmprotect::unwinder_of( image, rva );
+
+                for ( const auto& last : hints.m_no_return.m_sites )
+                    out->m_comes_back.erase( last.m_returns_to );
 
                 model::drop_idle_decisions( out->m_arena, out->m_tree );
 

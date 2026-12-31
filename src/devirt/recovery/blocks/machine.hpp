@@ -134,6 +134,12 @@ namespace devmp::devirt::recovery::blocks {
         /// @brief whether the last step went somewhere: a jump, call or return, or a branch, taken or not
         [[nodiscard]] bool jumped( ) const noexcept { return m_jumped; }
 
+        /// @brief the memory for the frame of the function, if the last step was the first one to use it. none if
+        ///        addresses of the VM are kept in there
+        [[nodiscard]] const std::optional< emulation::taken_frame_t >& taken_frame( ) const noexcept {
+            return m_taken_frame;
+        }
+
         [[nodiscard]] const std::vector< choice_t >& open( ) const noexcept { return m_now.m_open; }
 
         [[nodiscard]] binary::c_address rip( ) const noexcept { return m_now.m_rip; }
@@ -203,6 +209,8 @@ namespace devmp::devirt::recovery::blocks {
         // arch::x64::c_machine
         [[nodiscard]] symbolic::c_value read( const arch::x64::operand_t& op, std::uint16_t bits ) override;
         void                            write( const arch::x64::operand_t& op, symbolic::c_value value ) override;
+
+        void write_register( arch::x64::gpr_view_t view, symbolic::c_value value ) override;
 
         [[nodiscard]] bool has_upper( ) const noexcept override { return true; }
 
@@ -413,7 +421,14 @@ namespace devmp::devirt::recovery::blocks {
             return m_now.m_stack.load( m_arena, at, sizeof( std::uint64_t ) );
         }
 
-        /// @brief the same as a number
+        /// @brief the same without what the VM adds when it writes a part of the word again
+        [[nodiscard]] symbolic::id_t plain_word_at( const binary::c_address at ) {
+            const auto e{ word_at( at ) };
+
+            return e != symbolic::k_none ? m_demanded.whole( e ) : e;
+        }
+
+        /// @brief the word at @p at as a number
         [[nodiscard]] std::optional< std::uint64_t > number_at( const binary::c_address at ) const {
             return number( word_at( at ) );
         }
@@ -440,7 +455,11 @@ namespace devmp::devirt::recovery::blocks {
         [[nodiscard]] bool is_shared( binary::c_address at ) const noexcept;
 
         /// @brief whether the byte at @p at belongs to something kept for later. a called function does not change it
-        [[nodiscard]] bool is_saved( binary::c_address at ) const;
+        [[nodiscard]] bool is_saved( binary::c_address at );
+
+        /// @brief the same byte, as one of the value it is a piece of: a saved register may be read and written again
+        ///        together with bytes beside it
+        [[nodiscard]] arch::x64::byte_cell_t in_whole( const arch::x64::byte_cell_t& cell );
 
         /// @brief somebody gets an address at @p place, so the stack is shared from there on. what is known to be in
         ///        that part is written to memory
@@ -466,6 +485,11 @@ namespace devmp::devirt::recovery::blocks {
 
         /// @brief the function has taken the memory @p taken for its frame. what the VM had left there is gone
         void empty_frame( const vmprotect::c_stack_pointers::range_t& taken );
+
+        /// @brief how a run of the function shows that it has taken @p taken and is here. none if no register points
+        ///        there or to the bytecode
+        [[nodiscard]] std::optional< emulation::taken_frame_t > taken_here(
+            const vmprotect::c_stack_pointers::range_t& taken );
 
         /// @brief looks whether @p dec, which was just run, has moved the stack pointer that the VM keeps for the
         ///        function
@@ -538,6 +562,13 @@ namespace devmp::devirt::recovery::blocks {
         /// @brief notes that the last call made with the stack as high as @p rsp does not return, and ends the path.
         ///        false if there was no such call
         [[nodiscard]] bool learn_no_return( binary::c_address rsp );
+        [[nodiscard]] bool learn_no_return( const emulation::call_site_t& call );
+
+        /// @brief whether the VM says of itself that it is at @p place, which lies in another virtual function. the
+        ///        last call does not return then, and only the code of that one happens to follow it. notes it and ends
+        ///        the path
+        /// @pre no frames of the running function belong to @p place
+        [[nodiscard]] bool runs_into_another( binary::c_address place );
 
         /// @brief whether the VM jumps to @p to right after a call and finds nothing usable there. the VM runs the
         ///        whole function, and the protector has put a piece of its own in that place which does not enter the
@@ -555,10 +586,10 @@ namespace devmp::devirt::recovery::blocks {
 
         /// @brief who has made the call whose return address is on top of the stack: the innermost function first, the
         ///        recovered one or a handler of it last. empty if the unwind data does not lead there
-        [[nodiscard]] std::vector< caller_t > callers( ) const;
+        [[nodiscard]] std::vector< caller_t > callers( );
 
         /// @brief the same from @p of on. its frame is not known yet
-        [[nodiscard]] std::vector< caller_t > callers_of( caller_t of ) const;
+        [[nodiscard]] std::vector< caller_t > callers_of( caller_t of );
 
         /// @brief the function that the failing instruction at rip belongs to, even if the VM runs it. none if the VM
         ///        does not show where it is
@@ -656,6 +687,8 @@ namespace devmp::devirt::recovery::blocks {
         binary::c_address      m_next{ };
         arch::x64::c_registers m_before{ }; ///< before it was run, which is what its addresses are computed from
         bool                   m_jumped{ };
+
+        std::optional< emulation::taken_frame_t > m_taken_frame{ }; ///< by the last step
 
         // how the path has ended
         bool                         m_returned{ };

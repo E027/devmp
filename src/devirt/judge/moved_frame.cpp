@@ -13,6 +13,9 @@ namespace devmp::devirt::judge {
         const auto              by{ to - from };
         const binary::c_address at{ from };
 
+        if ( !m_possible.empty( ) && !std::ranges::contains( m_possible, by ) )
+            return false;
+
         if ( const auto inner{ inner_with( at ) } ) {
             const auto [ it, added ]{ m_inner.try_emplace( *inner, by ) };
 

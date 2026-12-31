@@ -324,6 +324,8 @@ namespace devmp::symbolic {
                     // a narrower value has zeroes above it
                     if ( ( !c && n.m_a != n.m_b ) || !is_whole( value ) )
                         break;
+                    if ( c && cuts_address( *c, ~out.m_kept & m_mask ) )
+                        break;
 
                     const auto of_zeroes{ apply_bitwise( n.m_kind, 0, c.value_or( 0 ) ) & m_mask };
                     const auto of_ones{ apply_bitwise( n.m_kind, m_mask, c.value_or( m_mask ) ) & m_mask };
@@ -334,6 +336,17 @@ namespace devmp::symbolic {
                 }
 
                 return out;
+            }
+
+            /// @brief whether @p c is an address that would lose some of the bits @p removed. what is left of it is
+            ///        a number for this one address only, and it even looks like another address
+            [[nodiscard]] bool cuts_address( const std::uint64_t c, const std::uint64_t removed ) const {
+                const node_t address{ .m_kind = e_kind::constant, .m_width = m_width, .m_value = c };
+
+                return removed != c
+                    && removed != ( ~c & m_mask )
+                    && m_arena.is_address( address, removed )
+                    && m_arena.is_address( address, ~removed & m_mask );
             }
 
             [[nodiscard]] id_t build( const masked_t& what ) {
@@ -381,7 +394,12 @@ namespace devmp::symbolic {
                                      .m_flipped    = of_zeroes,
                                      .m_operations = 1 + x.m_operations + ( m_a != m_b ? y.m_operations : 0 ) };
 
-                return made.needs( m_mask ) < made.m_operations ? build( made ) : k_none;
+                const auto is_cut{ [ & ]( const masked_t& operand ) {
+                    return made.m_kept != 0 && cuts_address( operand.m_flipped, operand.m_kept & ~made.m_kept );
+                } };
+
+                return made.needs( m_mask ) < made.m_operations && !is_cut( x ) && !is_cut( y ) ? build( made )
+                                                                                                : k_none;
             }
 
             /// @brief ( x ^ c1 ) ^ c2, and the same with & and |. only for an x narrower than the operation, the others

@@ -140,13 +140,44 @@ namespace devmp::emulation {
                 } );
     }
 
-    void c_emulator::on_inner_entry( const inner_entry_t& entry ) {
-        const auto is_met{ [ this ]( const auto& known ) { return m_machine.gpr( known.first ) == known.second; } };
+    void c_emulator::set_taken_frames( const std::span< const taken_frame_t > frames ) {
+        m_taken_frames = frames;
 
-        if ( !std::ranges::all_of( entry.m_registers, is_met ) )
+        for ( const auto& frame : frames )
+            if ( m_taken_at.insert( frame.m_at ).second )
+                m_machine.on_run_at( frame.m_at, [ this ]( const binary::c_address at ) {
+                    for ( const auto& f : m_taken_frames )
+                        if ( f.m_at == at && m_junk.m_inside )
+                            on_taken_frame( f );
+                } );
+    }
+
+    bool c_emulator::holds( const std::span< const std::pair< std::size_t, std::uint64_t > > registers ) const {
+        return std::ranges::all_of( registers, [ this ]( const auto& known ) {
+            return m_machine.gpr( known.first ) == known.second;
+        } );
+    }
+
+    void c_emulator::on_taken_frame( const taken_frame_t& frame ) {
+        if ( !holds( frame.m_registers ) )
             return;
 
-        const auto              junk{ m_junk.with_seed( m_junk.m_seed + ++m_run.m_times_entered ) };
+        const auto              junk{ m_junk.with_seed( m_junk.m_seed + ++m_run.m_renewed ) };
+        const binary::c_address base{ m_machine.gpr( frame.m_base ) };
+
+        // an argument can make a function ask for more memory than its stack has. the run ends when that is touched
+        if ( base < stack_base( ) || base + frame.m_size > k_entry_rsp + stack_moved( ) )
+            return;
+
+        for ( std::uint64_t k{ }; k < frame.m_size / arch::k_word; ++k )
+            require( m_machine.put( base + k * arch::k_word, junk.number( e_junk::below_frame, k ) ), "write a frame" );
+    }
+
+    void c_emulator::on_inner_entry( const inner_entry_t& entry ) {
+        if ( !holds( entry.m_registers ) )
+            return;
+
+        const auto              junk{ m_junk.with_seed( m_junk.m_seed + ++m_run.m_renewed ) };
         const binary::c_address base{ m_machine.gpr( entry.m_base ) };
         const auto              return_slot{ base + entry.m_return };
 
@@ -221,8 +252,7 @@ namespace devmp::emulation {
 
         m_run.m_inner_open.erase( open );
 
-        write_junk(
-            arch::k_win64.volatiles( ) - k_results, m_junk.with_seed( ~( m_junk.m_seed + m_run.m_times_entered ) ) );
+        write_junk( arch::k_win64.volatiles( ) - k_results, m_junk.with_seed( ~( m_junk.m_seed + m_run.m_renewed ) ) );
     }
 
     void c_emulator::write_junk( const arch::c_register_set set, const junk_t& junk ) {

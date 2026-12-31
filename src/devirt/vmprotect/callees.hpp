@@ -31,8 +31,9 @@ namespace devmp::devirt::vmprotect {
     ///       alone and are known for it. their code shows it, see c_taken_registers
     class c_callees {
     public:
-        /// @param before the program @p image was rebuilt from, if it was. what runs for an exception there does so
-        ///        here too, even if no table of @p image names it any more
+        /// @param before the program @p image was rebuilt from, if it was. what its functions take and leave is asked
+        ///        there, since new code can show what the VM has hidden. what runs for an exception there does so here
+        ///        too, even if no table of @p image names it any more
         explicit c_callees( const emulation::c_program& image, const emulation::c_program* before = nullptr );
 
         using ranges_t = std::vector< std::pair< binary::c_address, binary::c_address > >;
@@ -107,9 +108,9 @@ namespace devmp::devirt::vmprotect {
         ///        moved away, or for an exception
         [[nodiscard]] bool is_of_the_function( binary::c_rva place, binary::c_address entry );
 
-        /// @brief whether the code at @p at is just the next piece of the protector's: called directly from its code,
-        ///        with @p returns_to behind the call, and leading into the VM. both can be in the body of a function
-        ///        that is virtual now
+        /// @brief whether the code at @p at is just the next piece of the protector's and leads into the VM: called
+        ///        directly from its code, with @p returns_to behind the call, or reached by a branch from a piece that
+        ///        was. both can be in the body of a function that is virtual now
         /// @note being in the exception table proves nothing, such pieces also stand where a handler was
         [[nodiscard]] bool is_a_piece_called( binary::c_rva at, binary::c_rva returns_to );
 
@@ -121,7 +122,7 @@ namespace devmp::devirt::vmprotect {
         [[nodiscard]] bool is_for_an_exception( binary::c_rva at ) const;
 
         const emulation::c_program& m_image;
-        const emulation::c_program* m_before{ };
+        const emulation::c_program& m_known; ///< what is asked about the functions, the same one if nothing was rebuilt
         c_called_names              m_names;
         ranges_t                    m_code{ };
 

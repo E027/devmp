@@ -22,12 +22,6 @@ namespace devmp::devirt::recovery::blocks {
 
     namespace {
 
-        [[nodiscard]] std::array< location_t, 2 > halves_of( const location_t& l ) {
-            const auto half{ static_cast< std::uint8_t >( l.m_size / 2 ) };
-
-            return { location_t{ l.m_where, l.m_at, half }, location_t{ l.m_where, l.m_at + half, half } };
-        }
-
         [[nodiscard]] bool overlap( const location_t& a, const location_t& b ) {
             if ( a.m_where != b.m_where )
                 return false;
@@ -37,6 +31,12 @@ namespace devmp::devirt::recovery::blocks {
         }
 
     } // namespace
+
+    std::array< location_t, 2 > halves_of( const location_t& l ) {
+        const auto half{ static_cast< std::uint8_t >( l.m_size / 2 ) };
+
+        return { location_t{ l.m_where, l.m_at, half }, location_t{ l.m_where, l.m_at + half, half } };
+    }
 
     std::optional< std::uint64_t > c_parts::number( const id_t e ) const {
         return m_arena.constant_of( e );
@@ -95,7 +95,7 @@ namespace devmp::devirt::recovery::blocks {
             case location_t::e_where::x87:   out = state.m_x87[ at ]; break;
             case location_t::e_where::flag:  out = m_machine.flags_in( state ).*k_flags[ at ]; break;
             case location_t::e_where::stack:
-                out = state.m_stack.load( m_arena, binary::c_address{ l.m_at }, l.m_size );
+                out = read_stack( m_arena, state.m_stack, binary::c_address{ l.m_at }, l.m_size );
                 break;
         }
 
@@ -197,7 +197,7 @@ namespace devmp::devirt::recovery::blocks {
 
             left.pop_back( );
 
-            if ( held == l.m_size && is_one( l, state ) ) {
+            if ( held == l.m_size && !m_halved.contains( l ) && is_one( l, state ) ) {
                 add_part( out, l, state );
             }
             else if ( held != 0 && l.m_size > 1 ) {

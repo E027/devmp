@@ -1,7 +1,11 @@
 #include "separation.hpp"
 
+#include <algorithm>
 #include <set>
+#include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "devirt/model/effects.hpp"
 
@@ -34,9 +38,48 @@ namespace devmp::devirt::recovery::blocks {
 
                 out = true;
             }
+            else {
+                halve( part );
+            }
         }
 
         return out;
+    }
+
+    void c_separation::halve( const part_at_t from ) {
+        std::set< part_at_t >    seen{ };
+        std::vector< part_at_t > look{ from };
+
+        while ( !look.empty( ) ) {
+            const auto  at{ look.back( ) };
+            const auto& l{ m_blocks[ at.first ].m_parts[ at.second ].m_location };
+
+            look.pop_back( );
+
+            if ( !seen.insert( at ).second || l.m_where != location_t::e_where::stack || l.m_size == 1 )
+                continue;
+
+            for ( const auto& half : halves_of( l ) )
+                for ( const auto& [ before, v ] : arrivals( at.first, half ) ) {
+                    if ( v == k_none )
+                        continue;
+
+                    const auto of{ parts_in( v, before ) };
+
+                    if ( is_made_of_numbers( v, of ) )
+                        m_halved.insert( l );
+
+                    look.append_range( of );
+                }
+        }
+    }
+
+    bool c_separation::is_made_of_numbers( const id_t v, const std::span< const part_at_t > of ) const {
+        if ( const auto n{ m_parts.number( v ) } )
+            return *n != 0;
+
+        return !of.empty( )
+            && std::ranges::none_of( of, [ this ]( const part_at_t p ) { return made_of( p ).empty( ); } );
     }
 
     void c_separation::keep_apart( const part_at_t part, const block_index_t b ) {

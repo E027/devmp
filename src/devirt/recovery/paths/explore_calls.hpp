@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <set>
 #include <span>
 #include <vector>
 
@@ -41,11 +42,13 @@ namespace devmp::devirt::recovery {
     /// @brief runs of the function at @p rva along as many paths as a short search finds. they are inputs for judging
     ///        code that was made without them, and the tree may lack paths
     /// @param first inputs to begin with, for a function that returns on few. otherwise some that suit most functions
+    /// @param comes_back where calls return to and the recovered code goes on. a run does not show otherwise then
     [[nodiscard]] std::unique_ptr< calling_function_t > sample_calls(
-        const emulation::c_program&   image,
-        emulation::c_emulator&        emulator,
-        binary::c_rva                 rva,
-        diagnostics::c_journal&       log,
-        std::span< const scenario_t > first = { } );
+        const emulation::c_program&          image,
+        emulation::c_emulator&               emulator,
+        binary::c_rva                        rva,
+        diagnostics::c_journal&              log,
+        std::span< const scenario_t >        first      = { },
+        const std::set< binary::c_address >& comes_back = { } );
 
 } // namespace devmp::devirt::recovery

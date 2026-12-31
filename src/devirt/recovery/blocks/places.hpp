@@ -18,6 +18,7 @@
 #include "devirt/model/effects.hpp"
 #include "devirt/recovery/blocks/state.hpp"
 #include "devirt/vmprotect/stack_pointer.hpp"
+#include "emulation/emulator.hpp"
 #include "symbolic/expr/expr.hpp"
 
 namespace devmp::devirt::recovery::blocks {
@@ -131,6 +132,8 @@ namespace devmp::devirt::recovery::blocks {
         };
 
         std::vector< caught_t > m_caught{ }; ///< by effect, in the order of c_effect_tree::node_t::m_caught
+
+        std::vector< emulation::taken_frame_t > m_taken_frames{ };
     };
 
     /// @brief the code from one place up to the next ones

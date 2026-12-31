@@ -16,12 +16,14 @@
 #include "devirt/recovery/paths/read_run.hpp"
 #include "devirt/replay/heads.hpp"
 #include "devirt/vmprotect/discover.hpp"
+#include "recovered_code.hpp"
 
 namespace devmp::tests {
 
     namespace {
 
         constexpr std::uint32_t k_inner{ k_text + 0x40 };
+        constexpr std::size_t   k_rbp{ 5 };
 
         /// @brief a function that calls one inside the VM, which keeps rbx for its caller by a push and in its home,
         ///        and calls another
@@ -111,7 +113,6 @@ namespace devmp::tests {
         ///        stack pointer is this time
         void check_entered_inside( ) {
             constexpr std::uint32_t k_begins{ k_inner + 0x1B };
-            constexpr std::size_t   k_rbp{ 5 };
 
             for ( const auto aligned : std::to_array< std::uint8_t >( { 0, 8 } ) ) {
                 const auto image{ emulation::c_program::load( works_inside( aligned ) ) };
@@ -270,6 +271,204 @@ namespace devmp::tests {
             expect_true(
                 "a pointer that is no stack pointer yet does not count",
                 written_in_frame( takes_a_frame( false ) ) == std::set{ local, end - ( 2UZ * k_word ), end - k_word } );
+        }
+
+        constexpr std::uint32_t k_bytecode{ k_text + 0x200 };
+        constexpr std::uint32_t k_taken{ k_text + 0x42 }; ///< the instruction behind the one that takes the frame
+
+        /// @brief a function in a tiny VM with rbp as the stack pointer, which reads its bytecode through rsi. the VM
+        ///        leaves 1234h where the function then has its frame. the function never writes that word, but passes
+        ///        it on
+        [[nodiscard]] bytes_t passes_what_is_left( ) {
+            bytes_t code{ 0x48, 0x89, 0x6C, 0x24, 0x08 }; // mov [ rsp + 8 ], rbp
+
+            plain( code, { 0x48, 0x89, 0x74, 0x24, 0x10 } );                   // mov [ rsp + 10h ], rsi
+            plain( code, { 0x48, 0x8B, 0xEC } );                               // mov rbp, rsp
+            plain( code, { 0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00 } );       // sub rsp, 100h
+            plain( code, { 0x48, 0x83, 0xC5, 0xF0 } );                         // add rbp, -10h
+            to( code, { 0x48, 0x8D, 0x35 }, k_bytecode );                      // lea rsi, [ bytecode ]
+            plain( code, { 0x8B, 0x06 } );                                     // mov eax, [ rsi ]
+            plain( code, { 0x48, 0xC7, 0x45, 0xF0, 0x34, 0x12, 0, 0 } );       // mov qword [ rbp - 10h ], 1234h
+            plain( code, { 0x4C, 0x8D, 0x5D, 0xC8 } );                         // lea r11, [ rbp - 38h ]
+            plain( code, { 0x4C, 0x89, 0x5D, 0x08, 0x4C, 0x8B, 0x5D, 0x08 } ); // it goes through [ rbp + 8 ]
+            plain( code, { 0x49, 0x8B, 0xEB } );                               // mov rbp, r11
+            plain( code, { 0x4C, 0x8D, 0x15, 0x03, 0x00, 0x00, 0x00 } );       // lea r10, [ next ]
+            plain( code, { 0x41, 0xFF, 0xE2 } );                               // jmp r10
+            plain( code, { 0x48, 0x8B, 0x55, 0x28 } );                         // mov rdx, [ rbp + 28h ]
+            plain( code, { 0x48, 0x8B, 0xE5 } );                               // mov rsp, rbp
+            to( code, { 0xFF, 0x15 }, k_slots );
+            plain( code, { 0x33, 0xC0, 0x48, 0x83, 0xC4, k_own_frame } ); // xor eax, eax; add rsp, 48h
+            plain( code, { 0x48, 0x8B, 0x6C, 0x24, 0x08 } );              // mov rbp, [ rsp + 8 ]
+            plain( code, { 0x48, 0x8B, 0x74, 0x24, 0x10, 0xC3 } );        // mov rsi, [ rsp + 10h ]; ret
+
+            return in_protector( called( code ) );
+        }
+
+        /// @brief such a word is a number that is the same in each run, but new code cannot have it
+        void check_what_is_left( ) {
+            expect_equal( "a word the VM left in the frame, passed on", tried_in( passes_what_is_left( ) ).m_why, "" );
+        }
+
+        /// @brief the second argument that function passes on if the first @p size bytes of its frame are junk when
+        ///        register @p r is @p value. the frame is at @p base
+        [[nodiscard]] std::uint64_t left_if(
+            const std::uint64_t size,
+            const std::size_t   r,
+            const std::uint64_t value,
+            const bool          inside = true,
+            const std::size_t   base   = k_rbp ) {
+            const auto image{ emulation::c_program::load( passes_what_is_left( ) ) };
+
+            expect_equal( "the program loads", image ? "" : image.error( ), "" );
+
+            if ( !image )
+                return 0;
+
+            emulation::c_emulator        emulator{ *image, emulation::e_call_mode::oracle };
+            devirt::vmprotect::c_callees callees{ *image };
+
+            const auto  run{ devirt::recovery::run_with(
+                emulator, devirt::recovery::own_calls_of( callees ), k_function,
+                { .m_junk         = { .m_seed = 1, .m_inside = inside },
+                  .m_taken_frames = { { .m_at        = image->address_of( binary::c_rva{ k_taken } ),
+                                        .m_registers = { { r, value } },
+                                        .m_base      = base,
+                                        .m_size      = size } } },
+                1000 ) };
+            const auto& calls{ run.m_result.m_outside };
+
+            expect_true( "it makes one call", calls.size( ) == 1 );
+
+            return calls.empty( ) ? 0 : calls.front( ).m_arguments[ 1 ];
+        }
+
+        /// @brief how much of the memory gets junk, and when
+        void check_junk_in_frame( ) {
+            constexpr std::size_t   k_rsi{ 6 };
+            constexpr std::uint64_t k_left{ 0x1234 };
+            constexpr std::uint64_t k_place{ 0x28 }; ///< where the word is, from the beginning of the frame
+
+            const auto bytecode{ ( k_base + k_bytecode ).value( ) };
+
+            expect_true( "a word in it is junk", left_if( k_place + k_word, k_rsi, bytecode ) != k_left );
+            expect_true( "one past it is not", left_if( k_place, k_rsi, bytecode ) == k_left );
+            expect_true(
+                "elsewhere in the bytecode it is not", left_if( k_place + k_word, k_rsi, bytecode + 1 ) == k_left );
+            expect_true(
+                "nor in a run without junk inside", left_if( k_place + k_word, k_rsi, bytecode, false ) == k_left );
+            expect_true(
+                "a frame below the end of the stack is left alone",
+                left_if( k_place + k_word, k_rsi, bytecode, true, arch::k_rax ) == k_left );
+            expect_true( "one that goes past the return address too", left_if( 0x1000, k_rsi, bytecode ) == k_left );
+        }
+
+        /// @brief a function in a tiny VM that takes 48h bytes for its frame, or 88h if it is given 0. the handler that
+        ///        uses the frame first is the same, but the VM has its own data further down then
+        [[nodiscard]] bytes_t takes_one_of_two( ) {
+            bytes_t code{ 0x48, 0x89, 0x6C, 0x24, 0x08 }; // mov [ rsp + 8 ], rbp
+
+            plain( code, { 0x48, 0x89, 0x74, 0x24, 0x10 } );                   // mov [ rsp + 10h ], rsi
+            plain( code, { 0x4C, 0x8B, 0xC4, 0x48, 0x8B, 0xEC } );             // mov r8, rsp; mov rbp, rsp
+            plain( code, { 0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00 } );       // sub rsp, 100h
+            plain( code, { 0x48, 0x83, 0xC5, 0xF0 } );                         // add rbp, -10h
+            to( code, { 0x48, 0x8D, 0x35 }, k_bytecode );                      // lea rsi, [ bytecode ]
+            plain( code, { 0x8B, 0x06 } );                                     // mov eax, [ rsi ]
+            plain( code, { 0x85, 0xC9, 0x74, 0x06 } );                         // test ecx, ecx; je more
+            plain( code, { 0x4C, 0x8D, 0x5D, 0xC8, 0xEB, 0x0B } );             // lea r11, [ rbp - 38h ]; jmp both
+            plain( code, { 0x4C, 0x8D, 0x5D, 0x88 } );                         // more: lea r11, [ rbp - 78h ]
+            plain( code, { 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00 } );       // sub rsp, 80h
+            plain( code, { 0x4C, 0x89, 0x5D, 0x08, 0x4C, 0x8B, 0x5D, 0x08 } ); // both: it goes through [ rbp + 8 ]
+            plain( code, { 0x49, 0x8B, 0xEB } );                               // mov rbp, r11
+            plain( code, { 0x4C, 0x8D, 0x15, 0x03, 0x00, 0x00, 0x00 } );       // lea r10, [ next ]
+            plain( code, { 0x41, 0xFF, 0xE2 } );                               // jmp r10
+            plain( code, { 0x48, 0x8B, 0x55, 0x28 } );                         // mov rdx, [ rbp + 28h ]
+            plain( code, { 0x49, 0x8B, 0xE0 } );                               // mov rsp, r8
+            plain( code, { 0x48, 0x8B, 0x6C, 0x24, 0x08 } );                   // mov rbp, [ rsp + 8 ]
+            plain( code, { 0x48, 0x8B, 0x74, 0x24, 0x10 } );                   // mov rsi, [ rsp + 10h ]
+            plain( code, { 0x33, 0xC0, 0xC3 } );                               // xor eax, eax; ret
+
+            return in_protector( called( code ) );
+        }
+
+        /// @brief see lifted_function_t::m_taken_frames, of the function of @p file
+        [[nodiscard]] std::vector< emulation::taken_frame_t > taken_frames_of(
+            const bytes_t& file, const bool keeps_addresses = false ) {
+            const auto image{ emulation::c_program::load( file ) };
+
+            expect_equal( "the program loads", image ? "" : image.error( ), "" );
+
+            if ( !image )
+                return { };
+
+            diagnostics::c_journal       log{ };
+            devirt::vmprotect::c_callees callees{ *image };
+
+            const auto lifted{ devirt::recovery::blocks::lift(
+                *image, k_function, &callees, log, { .m_keeps_addresses = keeps_addresses } ) };
+
+            expect_equal( "it is recovered", lifted ? "" : lifted.error( ).m_why, "" );
+
+            return lifted ? ( *lifted )->m_taken_frames : std::vector< emulation::taken_frame_t >{ };
+        }
+
+        /// @brief a run shows which handler it is in, not how much it has taken. more than the least is not safe to
+        ///        overwrite then
+        void check_two_frames( ) {
+            const auto file{ takes_one_of_two( ) };
+            const auto frames{ taken_frames_of( file ) };
+
+            expect_equal( "one place", std::to_string( frames.size( ) ), "1" );
+            expect_true( "the smaller one", !frames.empty( ) && frames.front( ).m_size == k_own_frame );
+            expect_true( "none if what the VM left counts", taken_frames_of( file, true ).empty( ) );
+        }
+
+        /// @brief a function in a tiny VM that takes as much memory as rcx says, and passes its address on
+        [[nodiscard]] bytes_t takes_by_a_value( ) {
+            constexpr std::uint32_t k_taking{ k_text + 0x400 };
+            constexpr std::uint32_t k_moved{ k_vm_code - k_text }; ///< the code is written for k_text
+
+            bytes_t code{ 0x53, 0x55, 0x56 }; // push rbx; push rbp; push rsi
+
+            plain( code, { 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0xDC } );       // sub rsp, 30h; mov rbx, rsp
+            plain( code, { 0x8B, 0xC1, 0x25, 0xF0, 0x0F, 0x00, 0x00 } );       // mov eax, ecx; and eax, 0FF0h
+            plain( code, { 0x48, 0x83, 0xC0, 0x10 } );                         // add rax, 10h
+            to( code, { 0xE8 }, k_taking - k_moved );                          // call probe
+            plain( code, { 0x48, 0x8B, 0xEC } );                               // mov rbp, rsp
+            plain( code, { 0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00 } );       // sub rsp, 100h
+            plain( code, { 0x48, 0x83, 0xC5, 0xF0 } );                         // add rbp, -10h
+            to( code, { 0x48, 0x8D, 0x35 }, k_bytecode );                      // lea rsi, [ bytecode ]
+            plain( code, { 0x44, 0x8B, 0x0E } );                               // mov r9d, [ rsi ]
+            plain( code, { 0x48, 0xF7, 0xD8 } );                               // neg rax
+            plain( code, { 0x4C, 0x8D, 0x5C, 0x05, 0x10 } );                   // lea r11, [ rbp + rax + 10h ]
+            plain( code, { 0x49, 0x8D, 0xA3, 0x00, 0xFF, 0xFF, 0xFF } );       // lea rsp, [ r11 - 100h ]
+            plain( code, { 0x4C, 0x89, 0x5D, 0x08, 0x4C, 0x8B, 0x5D, 0x08 } ); // it goes through [ rbp + 8 ]
+            plain( code, { 0x49, 0x8B, 0xEB } );                               // mov rbp, r11
+            plain( code, { 0x4C, 0x8D, 0x15, 0x03, 0x00, 0x00, 0x00 } );       // lea r10, [ next ]
+            plain( code, { 0x41, 0xFF, 0xE2 } );                               // jmp r10
+            plain( code, { 0x89, 0x55, 0x20, 0x48, 0x8B, 0xE5 } );             // mov [ rbp + 20h ], edx; mov rsp, rbp
+            plain( code, { 0x48, 0x8D, 0x4C, 0x24, 0x20 } );                   // lea rcx, [ rsp + 20h ]
+            to( code, { 0xFF, 0x15 }, k_slots - k_moved );
+            plain( code, { 0x8B, 0x44, 0x24, 0x20, 0x48, 0x8B, 0xE3 } );       // mov eax, [ rsp + 20h ]; mov rsp, rbx
+            plain( code, { 0x48, 0x83, 0xC4, 0x30, 0x5E, 0x5D, 0x5B, 0xC3 } ); // add rsp, 30h; pop the three; ret
+
+            bytes_t enters{ };
+
+            to( enters, { 0xE9 }, k_vm_code );
+
+            auto file{ called( enters ) };
+
+            std::ranges::copy( code, file.begin( ) + k_vm_code );
+            std::ranges::copy( k_probe, file.begin( ) + k_taking );
+
+            return file;
+        }
+
+        /// @brief how much that is only a run knows
+        void check_unknown_size( ) {
+            const auto file{ takes_by_a_value( ) };
+
+            expect_true( "a frame of an unknown size", taken_frames_of( file ).empty( ) );
+            expect_equal( "and it is native", tried_in( file ).m_why, "" );
         }
 
         /// @brief a piece of the VM: it calls something with rsp above the place where it was entered, and then has its
@@ -690,6 +889,52 @@ namespace devmp::tests {
             expect_true( "a number of its own", !is_same( program_with( 3, 2 ), { function, inner, alike } ) );
         }
 
+        /// @brief a function that returns a bool in al, with a part of an address still above it
+        void check_result_over_address( ) {
+            const auto made{ with( { 0x48, 0x8B, 0xC4, 0x32, 0xC0, 0xC3 } ) }; // mov rax, rsp; xor al, al; ret
+
+            const auto* const image{ made.m_image.get( ) };
+
+            if ( image == nullptr )
+                return;
+
+            const auto known_with{ [ image ]( const bytes_t& one, const bytes_t& other ) {
+                emulation::c_emulator      explorer{ *image };
+                emulation::c_emulator_pool oracles{ *image, 2, emulation::e_call_mode::oracle };
+                emulation::c_emulator_pool there{ *image, 2, emulation::e_call_mode::elsewhere };
+
+                auto known{ devirt::judge::watch_calls(
+                    *image, oracles, k_function, std::array{ devirt::judge::calling_input_t{ } } ) };
+
+                std::ignore =
+                    devirt::judge::depends_on_circumstances( *image, there, explorer, k_function, known, [ & ]( ) {
+                        std::vector< emulation::c_program > shown{ };
+
+                        shown.push_back( std::move( *with( one ).m_image ) );
+                        shown.push_back( std::move( *with( other ).m_image ) );
+
+                        return shown;
+                    } );
+
+                return known;
+            } };
+
+            const bytes_t whole{ 0x48, 0x8D, 0x44, 0x24, 0xE0, 0xC3 }; // lea rax, [ rsp - 20h ]; ret
+
+            // xor eax, eax; ret, and or rax, -1; xor al, al; ret
+            const auto right{ known_with( { 0x31, 0xC0, 0xC3 }, { 0x48, 0x83, 0xC8, 0xFF, 0x32, 0xC0, 0xC3 } ) };
+            const auto wrong{ known_with( whole, whole ) };
+
+            expect_true( "it runs", right.size( ) == 1 && wrong.size( ) == 1 );
+
+            if ( right.empty( ) || wrong.empty( ) )
+                return;
+
+            expect_true( "the bytes above it are not compared", right.front( ).m_seen.m_rax.m_known == 0xFF );
+            expect_equal( "it is false", different( with( { 0x31, 0xC0, 0xC3 } ), right ), "" );
+            expect_true( "an address in its place", different( with( whole ), wrong ).contains( "it returns" ) );
+        }
+
         /// @brief a return address that is used as a value has to be right in the new code, even if it looks like a
         ///        leftover in a register
         void check_used_return_address( ) {
@@ -735,6 +980,7 @@ namespace devmp::tests {
     } // namespace
 
     static int run( ) {
+        check_result_over_address( );
         check_used_return_address( );
         check_writes_elsewhere( );
         check_whose_frame( );
@@ -742,6 +988,10 @@ namespace devmp::tests {
         check_home_given_away( );
         check_last_argument( );
         check_frame_taken( );
+        check_what_is_left( );
+        check_junk_in_frame( );
+        check_two_frames( );
+        check_unknown_size( );
         check_above_its_stack( );
         check_read_or_not( );
         check_passed_inside( );

@@ -31,6 +31,8 @@ namespace devmp::devirt::judge {
             symbolic::c_arena arena{ };
             replay::c_heads   heads{ };
 
+            input.m_given.forget_numbered_calls( );
+
             const auto done{ recovery::run_with( explorer, own, rva, input.m_given, input.m_max_steps ) };
 
             if ( !done.m_error.empty( ) && recovery::trap_of( done ) == arch::e_trap::none )

@@ -49,11 +49,19 @@ namespace devmp::devirt::judge {
     ///        whole
     class c_run_comparison {
     public:
+        enum class e_code : std::uint8_t {
+            same, ///< both runs are of the protected function, so the frame has the same size in both
+            other,
+        };
+
         /// @param excuse asked about every word that differs. none for a comparison that accepts no difference
-        c_run_comparison( const known_run_t& known, const seen_run_t& seen, excuse_t excuse = { } )
+        c_run_comparison(
+            const known_run_t& known, const seen_run_t& seen, excuse_t excuse = { }, const e_code code = e_code::other )
             : m_known{ known },
               m_seen{ seen },
-              m_excuse{ std::move( excuse ) } {}
+              m_excuse{ std::move( excuse ) },
+              m_moved{ known.m_input.m_taken, seen.m_stack_moved,
+                       code == e_code::same ? moves_of_rsp( known.m_seen, seen ) : std::vector< std::uint64_t >{ } } {}
 
         /// @brief the first difference that matters, empty if there is none
         /// @param kept registers the protected function leaves unchanged in every run
@@ -66,6 +74,10 @@ namespace devmp::devirt::judge {
         [[nodiscard]] const std::vector< differing_word_t >& excused( ) const noexcept { return m_excused; }
 
     private:
+        /// @brief how far the stack pointer has moved: with the stack, or a little more or less during the calls of a
+        ///        function that aligns its frame
+        [[nodiscard]] static std::vector< std::uint64_t > moves_of_rsp( const seen_run_t& was, const seen_run_t& now );
+
         [[nodiscard]] std::string in_calls( );
         [[nodiscard]] std::string in_call( std::size_t c );
         [[nodiscard]] std::string in_arguments( std::size_t c );
@@ -121,7 +133,7 @@ namespace devmp::devirt::judge {
         const seen_run_t&               m_seen;
         excuse_t                        m_excuse{ };
         std::vector< differing_word_t > m_excused{ };
-        c_moved_frame                   m_moved{ m_known.m_input.m_taken, m_seen.m_stack_moved };
+        c_moved_frame                   m_moved;
         bool                            m_gives_frame{ }; ///< a called function has got an address of the frame
     };
 

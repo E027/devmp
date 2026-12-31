@@ -185,20 +185,24 @@ namespace devmp::devirt::judge {
                 out.m_given.m_no_return.m_names.insert_range( given.m_no_return.m_names );
                 out.m_given.m_no_return.m_sites.insert_range( given.m_no_return.m_sites );
                 out.m_given.m_inner_entries = given.m_inner_entries;
+                out.m_given.m_taken_frames  = given.m_taken_frames;
             }
 
             return out;
         }
 
-        void describe_inner_entries(
+        /// @brief tells the runs on @p inputs and @p varied where nothing in the frame carries anything
+        void describe_frames(
             const recovery::blocks::lifted_function_t& lifted,
             std::vector< calling_input_t >&            inputs,
             std::vector< recovery::scenario_t >&       varied ) {
-            for ( auto& input : inputs )
-                input.m_given.m_inner_entries = lifted.m_inner_entries;
-
-            for ( auto& given : varied )
+            const auto describe{ [ &lifted ]( recovery::scenario_t& given ) {
                 given.m_inner_entries = lifted.m_inner_entries;
+                given.m_taken_frames  = lifted.m_taken_frames;
+            } };
+
+            std::ranges::for_each( inputs, describe, &calling_input_t::m_given );
+            std::ranges::for_each( varied, describe );
         }
 
         /// @brief writes the code for a function that calls others, and compares it with the protected function
@@ -244,7 +248,7 @@ namespace devmp::devirt::judge {
                     inputs.push_back( input_of( m_found.m_arena, run, inputs.size( ), m_in_place ) );
 
                 if ( m_lifted != nullptr )
-                    describe_inner_entries( *m_lifted, inputs, m_found.m_varied );
+                    describe_frames( *m_lifted, inputs, m_found.m_varied );
 
                 m_out.m_runs = watch_calls( m_image, m_oracles, m_rva, inputs );
 
@@ -641,8 +645,8 @@ namespace devmp::devirt::judge {
 
                 out.m_calls.resize( std::min( out.m_calls.size( ), access.m_calls ) );
 
-                out.m_given.m_fails            = access;
-                out.m_given.m_no_return.m_call = 0;
+                out.m_given.m_fails = access;
+                out.m_given.forget_numbered_calls( );
 
                 if ( const auto before{ recorded != nullptr ? effects_before( *recorded, access ) : std::nullopt } )
                     out.m_calls.push_back(
@@ -698,8 +702,9 @@ namespace devmp::devirt::judge {
             recovery::blocks::lifted_function_t* const    lifted,
             diagnostics::c_journal&                       log ) {
             const auto begun{ std::chrono::steady_clock::now( ) };
-            auto       found{ lifted != nullptr ? recovery::sample_calls( image, explorer, rva, log, first )
-                                                : recovery::explore_calls( image, explorer, rva, log ) };
+            auto       found{ lifted != nullptr
+                                  ? recovery::sample_calls( image, explorer, rva, log, first, lifted->m_comes_back )
+                                  : recovery::explore_calls( image, explorer, rva, log ) };
 
             if ( !found )
                 return std::unexpected( refused_t{ std::move( found.error( ) ) } );

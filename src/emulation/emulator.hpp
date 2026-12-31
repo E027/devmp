@@ -150,7 +150,8 @@ namespace devmp::emulation {
 
         bool m_zero{ }; ///< all of it is 0, which junk never is otherwise. shows code that compares it with 0
 
-        /// also where a recursive call inside the virtual machine starts and returns, see inner_entry_t
+        /// also where a recursive call inside the virtual machine starts and returns, see inner_entry_t, and in the
+        /// frames taken there, see taken_frame_t
         bool m_inside{ };
         bool m_saved{ }; ///< and, as long as that call runs, in the registers it has to preserve
 
@@ -192,6 +193,18 @@ namespace devmp::emulation {
 
         /// of registers it has to preserve, and which they are
         std::vector< std::pair< std::uint64_t, std::size_t > > m_saved{ };
+    };
+
+    /// @brief where a function takes memory of the stack for its frame. the virtual machine has left its data in there,
+    ///        and no other machine would leave the same
+    struct taken_frame_t {
+        binary::c_address m_at{ }; ///< the instruction that runs next then
+
+        /// registers that point to the bytecode. they tell this place from others that run the same instruction
+        std::vector< std::pair< std::size_t, std::uint64_t > > m_registers{ };
+
+        std::size_t   m_base{ }; ///< the register that points to the memory
+        std::uint64_t m_size{ };
     };
 
     /// @brief bytes that a call has changed, with what they are now
@@ -434,6 +447,9 @@ namespace devmp::emulation {
         ///        after a call. only with junk. a view
         void set_inner_entries( std::span< const inner_entry_t > entries );
 
+        /// @brief the same for memory taken for a frame
+        void set_taken_frames( std::span< const taken_frame_t > frames );
+
         /// @brief name of the function that has stopped a run since this was last asked, empty if none has
         [[nodiscard]] std::string take_called( ) noexcept { return std::exchange( m_called, { } ); }
 
@@ -636,8 +652,13 @@ namespace devmp::emulation {
         /// @brief words above @p rsp where open recursive calls have saved registers, found by their junk
         [[nodiscard]] std::vector< binary::c_address > saved_above( binary::c_address rsp ) const;
 
+        [[nodiscard]] bool holds( std::span< const std::pair< std::size_t, std::uint64_t > > registers ) const;
+
         /// @brief the run is at the instruction of @p entry
         void on_inner_entry( const inner_entry_t& entry );
+
+        /// @brief the run is at the instruction of @p frame
+        void on_taken_frame( const taken_frame_t& frame );
 
         /// @brief the run is where a recursive call returns to. volatile registers are left like after any other call
         void on_inner_return( );
@@ -675,7 +696,7 @@ namespace devmp::emulation {
             std::vector< binary::c_rva > m_asked{ };   ///< see call_result_t
             std::size_t                  m_same{ };    ///< accesses like m_fails so far, see outside_access_t
 
-            std::uint64_t m_times_entered{ }; ///< inner entries
+            std::uint64_t m_renewed{ }; ///< how often there was new junk, at inner entries and in taken frames
 
             /// open recursive calls: where the return address is, and registers replaced for junk_t::m_saved
             std::map< binary::c_address, std::vector< saved_register_t > > m_inner_open{ };
@@ -698,6 +719,7 @@ namespace devmp::emulation {
         std::optional< std::size_t >                 m_followed{ };
         std::optional< given_bytes_t >               m_followed_other{ };
         std::span< const inner_entry_t >             m_inner_entries{ };
+        std::span< const taken_frame_t >             m_taken_frames{ };
         const low_xmms_t*                            m_xmm_arguments{ };
         junk_t                                       m_junk{ };
         joined_pages_t                               m_joined{ };
@@ -712,6 +734,7 @@ namespace devmp::emulation {
         bool                          m_watches_own{ };
         std::set< binary::c_address > m_come_back{ };   ///< where followed calls return to
         std::set< binary::c_address > m_entered_at{ };  ///< inner entries
+        std::set< binary::c_address > m_taken_at{ };    ///< taken frames
         std::set< binary::c_address > m_returned_at{ }; ///< where recursive calls return to
 
         std::string m_called{ }; ///< see take_called

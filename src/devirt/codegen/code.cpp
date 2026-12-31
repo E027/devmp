@@ -91,6 +91,9 @@ namespace devmp::devirt::codegen {
             return nullptr;
         }
 
+        /// starts the names of the variables that c_code::unset reads
+        constexpr std::string_view k_unset{ "devmp_unset_" };
+
         /// marks the calls that c_code::pass makes
         constexpr llvm::StringLiteral k_passes{ "devmp-passes" };
 
@@ -153,6 +156,14 @@ namespace devmp::devirt::codegen {
                 if ( auto* const call{ call_after( *passes ) }; call != nullptr )
                     passes->moveBefore( call->getIterator( ) );
         }
+    }
+
+    std::optional< std::string > unset_in( const llvm::Module& module ) {
+        for ( const auto& g : module.globals( ) )
+            if ( const std::string_view name{ g.getName( ) }; name.starts_with( k_unset ) && !g.use_empty( ) )
+                return std::string{ name.substr( k_unset.size( ) ) };
+
+        return std::nullopt;
     }
 
     bool is_true( const llvm::Value* const v ) {
@@ -271,6 +282,17 @@ namespace devmp::devirt::codegen {
         entry.CreateStore( konst( 0, bits ), out );
 
         return out;
+    }
+
+    value_t c_code::unset( const std::string_view name, const unsigned bits ) {
+        auto* const word{ m_b.getInt64Ty( ) };
+        auto* const from{ llvm::cast< llvm::GlobalVariable >(
+            m_module.getOrInsertGlobal( std::format( "{}{}", k_unset, name ), word ) ) };
+
+        // the same value wherever it is read, and a read that is not needed can go
+        from->setConstant( true );
+
+        return always( m_b.CreateZExtOrTrunc( m_b.CreateLoad( word, from ), type( bits ) ), bits );
     }
 
     llvm::Value* c_code::memory(

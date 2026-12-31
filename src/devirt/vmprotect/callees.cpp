@@ -82,7 +82,7 @@ namespace devmp::devirt::vmprotect {
 
     c_callees::c_callees( const emulation::c_program& image, const emulation::c_program* const before )
         : m_image{ image },
-          m_before{ before },
+          m_known{ before != nullptr ? *before : image },
           m_names{ image } {
         for ( const auto& s : image.sections( ) )
             if ( is_program_code( s ) )
@@ -128,9 +128,9 @@ namespace devmp::devirt::vmprotect {
     }
 
     c_register_set c_callees::vectors_of( const binary::c_address at ) {
-        const auto rva{ m_image.rva_of( at ) };
+        const auto rva{ m_known.rva_of( at ) };
 
-        if ( !rva || !is_program_code( m_image, *rva ) )
+        if ( !rva || !is_program_code( m_known, *rva ) )
             return { };
 
         const std::scoped_lock lock{ m_mutex };
@@ -139,18 +139,18 @@ namespace devmp::devirt::vmprotect {
     }
 
     std::optional< std::size_t > c_callees::arguments_of( const binary::c_address at ) {
-        const auto rva{ m_image.rva_of( at ) };
+        const auto rva{ m_known.rva_of( at ) };
 
         if ( !rva )
             return std::nullopt;
 
         const std::scoped_lock lock{ m_mutex };
 
-        return remembered( m_arguments, *rva, [ & ] { return arguments_taken( m_image, *rva, no_return( ) ); } );
+        return remembered( m_arguments, *rva, [ & ] { return arguments_taken( m_known, *rva, no_return( ) ); } );
     }
 
     c_register_set c_callees::kept_over( const binary::c_address at ) {
-        const auto rva{ m_image.rva_of( at ) };
+        const auto rva{ m_known.rva_of( at ) };
 
         if ( !rva )
             return { };
@@ -161,10 +161,10 @@ namespace devmp::devirt::vmprotect {
     }
 
     bool c_callees::gives_second( const binary::c_address at ) {
-        const auto rva{ m_image.rva_of( at ) };
+        const auto rva{ m_known.rva_of( at ) };
 
         if ( !rva )
-            return m_image.import_at( at ) == nullptr && pointed_to_gives_second( );
+            return m_known.import_at( at ) == nullptr && pointed_to_gives_second( );
 
         const std::scoped_lock lock{ m_mutex };
 
@@ -172,11 +172,11 @@ namespace devmp::devirt::vmprotect {
     }
 
     bool c_callees::pointed_to_gives_second( ) const {
-        return c_callers{ m_image }.gives_seconds( );
+        return c_callers{ m_known }.gives_seconds( );
     }
 
     c_register_set c_callees::unread_by( const binary::c_address at ) {
-        const auto rva{ m_image.rva_of( at ) };
+        const auto rva{ m_known.rva_of( at ) };
 
         if ( !rva )
             return { };
@@ -194,12 +194,12 @@ namespace devmp::devirt::vmprotect {
             } };
 
         return remembered( m_unread, *rva, [ & ] {
-            return arguments_unread( m_image, *rva, second_at( *rva ), left_by_call );
+            return arguments_unread( m_known, *rva, second_at( *rva ), left_by_call );
         } );
     }
 
     c_register_set c_callees::xmms_read_by( const binary::c_address at ) {
-        const auto rva{ m_image.rva_of( at ) };
+        const auto rva{ m_known.rva_of( at ) };
 
         if ( !rva )
             return { };
@@ -207,7 +207,7 @@ namespace devmp::devirt::vmprotect {
         const std::scoped_lock lock{ m_mutex };
 
         return remembered( m_xmms_read, *rva, [ & ] {
-            const c_callers callers{ m_image };
+            const c_callers callers{ m_known };
             c_register_set  out{ };
 
             for ( std::size_t k{ }; k < arch::c_calling_convention::k_registers; ++k )
@@ -219,40 +219,40 @@ namespace devmp::devirt::vmprotect {
     }
 
     bool c_callees::gives_vector( const binary::c_address at ) {
-        const auto rva{ m_image.rva_of( at ) };
+        const auto rva{ m_known.rva_of( at ) };
 
         if ( !rva )
             return false;
 
         const std::scoped_lock lock{ m_mutex };
 
-        return std::ranges::any_of( c_callers{ m_image }.places_behind( *rva ), [ this ]( const binary::c_rva place ) {
+        return std::ranges::any_of( c_callers{ m_known }.places_behind( *rva ), [ this ]( const binary::c_rva place ) {
             return taken( ).takes_vector( place );
         } );
     }
 
     const c_no_return& c_callees::no_return( ) {
         if ( !m_no_return )
-            m_no_return.emplace( m_image );
+            m_no_return.emplace( m_known );
 
         return *m_no_return;
     }
 
     c_taken_registers& c_callees::taken( ) {
         if ( !m_taken )
-            m_taken.emplace( m_image, no_return( ) );
+            m_taken.emplace( m_known, no_return( ) );
 
         return *m_taken;
     }
 
     c_register_set c_callees::kept_at( const binary::c_rva at ) {
-        return remembered( m_kept, at, [ & ] { return kept_by( m_image, at ); } );
+        return remembered( m_kept, at, [ & ] { return kept_by( m_known, at ); } );
     }
 
     c_register_set c_callees::second_at( const binary::c_rva at ) {
         return remembered( m_second, at, [ & ] {
             constexpr auto  k_second{ c_register_set::gpr( arch::k_win64.second_result( ) ) };
-            const c_callers callers{ m_image };
+            const c_callers callers{ m_known };
 
             // what follows the call of a function that never returns does not read its result
             const auto has_one{ ( callers.gives_seconds( ) || callers.is_read_behind( at, k_second ) )
@@ -295,9 +295,12 @@ namespace devmp::devirt::vmprotect {
     }
 
     bool c_callees::is_a_piece_called( const binary::c_rva at, const binary::c_rva returns_to ) {
-        return ( is_protector_code( m_image, returns_to ) || goes_back_to_vm( returns_to ) )
-            && taken( ).leads_to_vm( at )
-            && called_before( m_image, returns_to ) == at;
+        const auto called{ called_before( m_image, returns_to ) };
+
+        return called
+            && ( *called == at || is_protector_code( m_image, *called ) )
+            && ( is_protector_code( m_image, returns_to ) || goes_back_to_vm( returns_to ) )
+            && taken( ).leads_to_vm( at );
     }
 
     bool c_callees::is_jumped_to( const binary::c_rva at, const emulation::arrival_t& how ) const {
@@ -321,7 +324,7 @@ namespace devmp::devirt::vmprotect {
     }
 
     bool c_callees::is_for_an_exception( const binary::c_rva at ) const {
-        return is_run_by_exceptions( m_image, at ) || ( m_before != nullptr && is_run_by_exceptions( *m_before, at ) );
+        return is_run_by_exceptions( m_image, at ) || ( &m_known != &m_image && is_run_by_exceptions( m_known, at ) );
     }
 
 } // namespace devmp::devirt::vmprotect

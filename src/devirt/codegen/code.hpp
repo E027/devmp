@@ -42,6 +42,9 @@ namespace devmp::devirt::codegen {
     ///       the order cannot be left to the code generator of LLVM
     void settle_passed( llvm::Module& module );
 
+    /// @brief the name of a value from c_code::unset that @p module still uses, none if its answers hang on none
+    [[nodiscard]] std::optional< std::string > unset_in( const llvm::Module& module );
+
     /// @brief one function of a module, block by block, built with IRBuilder: `i64 @name( i64 rcx, i64 rdx, i64 r8, i64
     ///        r9 )`, with more arguments or no result as @ref calling_t says, its variables in the entry block, and the
     ///        block every refusal goes to
@@ -138,6 +141,12 @@ namespace devmp::devirt::codegen {
 
             return m_b.CreateIntToPtr( offset, m_b.getPtrTy( k_gs ) );
         }
+
+        /// @brief stands for the value called @p name, which nothing gives. the code may be written with it, but is
+        ///        only good if LLVM finds that no answer hangs on it, see unset_in
+        /// @note that is so where the protector decides by a register it knows nothing about, and goes on the same way
+        ///       on both sides
+        [[nodiscard]] value_t unset( std::string_view name, unsigned bits );
 
         /// @param fails the read may end the program on some input, so it must not be moved or removed
         llvm::Value* load( llvm::Value* const pointer, const unsigned bits, const bool fails = false ) {
