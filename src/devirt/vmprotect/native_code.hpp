@@ -35,6 +35,11 @@ namespace devmp::devirt::vmprotect {
     /// @brief the target of a direct branch or call, none for any other instruction
     [[nodiscard]] std::optional< binary::c_rva > target_of( const arch::x64::instruction_t& i, binary::c_rva next );
 
+    /// @brief where in the program's own code a jump or a call goes through a constant pointer next to it. none for any
+    ///        other instruction, and for an import, whose pointer the system sets
+    [[nodiscard]] std::optional< binary::c_rva > target_through_pointer(
+        const emulation::c_program& image, const arch::x64::instruction_t& i, binary::c_rva next );
+
     /// @brief where a function ends that begins at @p begin and is not in the exception table: at the first padding
     ///        that nothing before runs into, or at the next listed function
     [[nodiscard]] binary::c_rva end_of_unlisted( const emulation::c_program& image, binary::c_rva begin );
@@ -70,6 +75,10 @@ namespace devmp::devirt::vmprotect {
     /// @note in the protector's code only its own pieces are called that way. it calls functions through their address
     [[nodiscard]] std::optional< binary::c_rva > called_before(
         const emulation::c_program& image, binary::c_rva returns_to );
+
+    /// @brief whether a call of @p to can be one of a function. compiled code does not call the middle of a listed
+    ///        function, but the way into the VM does: there are pieces of it where the bodies of virtual functions were
+    [[nodiscard]] bool may_be_function( const emulation::c_program& image, binary::c_rva to );
 
     /// @brief whether the code at @p at just goes on into the protector's section, without calling a function on the
     ///        way. that is how a virtual function starts, and what is left where the body of one was

@@ -1,5 +1,6 @@
 #include "compile.hpp"
 
+#include <format>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/IR/DiagnosticPrinter.h>
@@ -84,6 +85,9 @@ namespace devmp::devirt::codegen {
 
         if ( const auto done{ symbolic::llvm::run_passes( module.get( ), "O2", **machine ) }; !done )
             return std::unexpected( done.error( ) );
+
+        if ( const auto name{ unset_in( module.get( ) ) } )
+            return std::unexpected( std::format( "it reads {}, which has no value", *name ) );
 
         settle_passed( module.get( ) );
 

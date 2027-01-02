@@ -238,7 +238,8 @@ namespace devmp::devirt::vmprotect {
             }
 
             // one that writes rax on some other way has a result
-            m_out.m_leaves_result = m_keeps_result && !m_writes_result;
+            m_out.m_leaves_result     = m_keeps_result && !m_writes_result;
+            m_out.m_comes_back_itself = m_keeps_result_itself;
 
             // a function that is not in the exception table is a leaf, though it may end in a jump to one that is
             // listed. the protector's pieces in the bodies of virtual functions call and move rsp
@@ -283,11 +284,9 @@ namespace devmp::devirt::vmprotect {
             std::int64_t  m_pushed{ };   ///< bytes on the stack since the beginning
         };
 
-        /// @brief a call of a real function. the way into the VM has calls into the middle of functions
+        /// @brief a call of a real function, not of a piece on the way into the VM
         [[nodiscard]] bool is_call( const instruction_t& i, const std::optional< binary::c_rva > to ) const {
-            const auto function{ to ? m_image.function_begin( *to ) : std::nullopt };
-
-            return i.m_flow == e_control_flow::call && ( !function || *function == *to );
+            return i.m_flow == e_control_flow::call && ( !to || may_be_function( m_image, *to ) );
         }
 
         void step( const place_t& place ) {
@@ -297,7 +296,10 @@ namespace devmp::devirt::vmprotect {
                 return;
 
             const auto next{ place.m_at + i->m_length };
-            const auto to{ target_of( *i, next ) };
+            const auto direct{ target_of( *i, next ) };
+
+            // what calls through a register goes by way of such a pointer if the compiler checks the targets of calls
+            const auto to{ direct ? direct : target_through_pointer( m_image, *i, next ) };
             const auto calls{ is_call( *i, to ) };
 
             // of the program's own functions it is found out later whether they leave rax alone
@@ -318,7 +320,7 @@ namespace devmp::devirt::vmprotect {
             m_out.m_leads_to_vm |= to && is_protector_code( m_image, *to );
 
             if ( calls && to ) {
-                m_out.m_calls.push_back( { *to, after.m_given.m_unwritten, after.m_given.m_halves } );
+                m_out.m_calls.push_back( { *to, after.m_given.m_unwritten, after.m_given.m_halves, place.m_own } );
             }
             else if ( to ) {
                 auto there{ after };
@@ -356,7 +358,10 @@ namespace devmp::devirt::vmprotect {
         }
 
         void look_at_result( const instruction_t& i, const place_t& place, const bool has_target ) {
-            m_keeps_result = m_keeps_result || ( i.m_flow == e_control_flow::ret && place.m_given.m_result );
+            const auto keeps{ i.m_flow == e_control_flow::ret && place.m_given.m_result };
+
+            m_keeps_result        = m_keeps_result || keeps;
+            m_keeps_result_itself = m_keeps_result_itself || ( keeps && place.m_own );
 
             // a jump through a pointer goes to an import
             m_writes_result = m_writes_result
@@ -389,7 +394,8 @@ namespace devmp::devirt::vmprotect {
         body_t                      m_out{ };
         bool                        m_is_leaf{ true }; ///< it calls nothing and never moves rsp
         bool                        m_is_helper{ true };
-        bool                        m_keeps_result{ }; ///< some way out leaves rax alone
+        bool                        m_keeps_result{ };        ///< some way out leaves rax alone
+        bool                        m_keeps_result_itself{ }; ///< and that is one of its own
         bool                        m_writes_result{ };
     };
 
@@ -439,24 +445,24 @@ namespace devmp::devirt::vmprotect {
         return out;
     }
 
-    bool c_taken_registers::leaves_result( const binary::c_rva at, const taken_t& known ) {
-        std::set< binary::c_rva > leaving{ };
+    bool c_taken_registers::leaves_result( const binary::c_rva at ) {
+        std::set< binary::c_rva >    seen{ at };
+        std::vector< binary::c_rva > to_do{ at };
 
-        for ( const auto f : known | std::views::keys )
-            if ( body_of( f ).m_leaves_result )
-                leaving.insert( f );
+        while ( !to_do.empty( ) ) {
+            const auto& body{ body_of( to_do.back( ) ) };
 
-        // those too deep to be known are not in there either
-        const auto calls_another{ [ & ]( const binary::c_rva f ) {
-            return std::ranges::any_of( body_of( f ).m_calls, [ & ]( const auto& call ) {
-                return !leaving.contains( call.m_to );
-            } );
-        } };
+            to_do.pop_back( );
 
-        while ( std::erase_if( leaving, calls_another ) != 0 )
-            continue;
+            if ( !body.m_leaves_result )
+                return false;
 
-        return leaving.contains( at );
+            for ( const auto& call : body.m_calls )
+                if ( ( call.m_own || !body.m_comes_back_itself ) && seen.insert( call.m_to ).second )
+                    to_do.push_back( call.m_to );
+        }
+
+        return true;
     }
 
     c_register_set c_taken_registers::taken_by( const binary::c_rva at ) {
@@ -480,7 +486,7 @@ namespace devmp::devirt::vmprotect {
 
         // rax passes it untouched, and a compiler that knows the function keeps a value there over the call, as it does
         // with the check of the stack cookie
-        if ( !body_of( at ).m_moves_mode && leaves_result( at, taken ) )
+        if ( !body_of( at ).m_moves_mode && leaves_result( at ) )
             out |= k_result;
 
         return m_taken[ at ] = out;

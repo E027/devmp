@@ -10,6 +10,7 @@
 #include "arch/x64/instruction.hpp"
 #include "binary/bytes.hpp"
 #include "devirt/vmprotect/native_code.hpp"
+#include "devirt/vmprotect/sections.hpp"
 
 namespace devmp::devirt::vmprotect {
 
@@ -24,7 +25,7 @@ namespace devmp::devirt::vmprotect {
           m_vm{ vm },
           m_unwind{ image.unwind_bytes( ) } {
         for ( const auto& s : image.sections( ) ) {
-            if ( &s == &vm )
+            if ( is_vm_or_loader( image, vm, s ) )
                 continue;
 
             read_distances( s );
@@ -91,7 +92,7 @@ namespace devmp::devirt::vmprotect {
         const auto distance{ std::bit_cast< std::array< std::uint8_t, sizeof( at ) > >( at ) };
 
         return std::ranges::any_of( m_image.sections( ), [ & ]( const binary::pe::section_t& s ) {
-            if ( &s == &m_vm )
+            if ( is_vm_or_loader( m_image, m_vm, s ) )
                 return false;
 
             const auto bytes{ m_image.bytes_of( s ) };

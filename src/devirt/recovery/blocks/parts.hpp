@@ -1,8 +1,10 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include "binary/address.hpp"
@@ -14,12 +16,17 @@
 
 namespace devmp::devirt::recovery::blocks {
 
+    /// @brief both halves of @p l, a part of the stack
+    [[nodiscard]] std::array< location_t, 2 > halves_of( const location_t& l );
+
     /// @brief works out what the paths to one place have in common, and what is a variable there
     class c_parts {
     public:
-        c_parts( symbolic::c_arena& arena, c_static_machine& machine )
+        /// @param halved words that are never one part, see c_separation::halved
+        c_parts( symbolic::c_arena& arena, c_static_machine& machine, const std::set< location_t >& halved )
             : m_arena{ arena },
               m_machine{ machine },
+              m_halved{ halved },
               m_demanded{ arena },
               m_bits{ arena, k_max_looked_at } {}
 
@@ -95,6 +102,9 @@ namespace devmp::devirt::recovery::blocks {
         /// @brief puts part @p k of a join into @p s: its value, or a variable with everything known about it
         void put_part( state_t& s, std::size_t k, const part_t& p );
 
+        /// @brief whether @p v is the size of the memory that @p state has taken
+        [[nodiscard]] bool is_taken( symbolic::id_t v, const state_t& state );
+
         /// @brief absorb for part @p k of @p block
         [[nodiscard]] std::optional< e_news > absorb_part( block_t& block, std::size_t k, const state_t& state );
 
@@ -102,11 +112,11 @@ namespace devmp::devirt::recovery::blocks {
         ///        are any
         [[nodiscard]] bool add_parts( block_t& block, const state_t& state );
 
-        symbolic::c_arena&   m_arena;
-        c_static_machine&    m_machine;
-        symbolic::c_demanded m_demanded;
-
-        symbolic::c_known_bits m_bits;
+        symbolic::c_arena&            m_arena;
+        c_static_machine&             m_machine;
+        const std::set< location_t >& m_halved;
+        symbolic::c_demanded          m_demanded;
+        symbolic::c_known_bits        m_bits;
     };
 
 } // namespace devmp::devirt::recovery::blocks

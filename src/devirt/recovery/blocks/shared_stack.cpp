@@ -11,6 +11,7 @@
 #include "arch/calling_convention.hpp"
 #include "arch/registers.hpp"
 #include "devirt/recovery/blocks/machine.hpp"
+#include "devirt/vmprotect/callees.hpp"
 #include "devirt/vmprotect/stack_pointer.hpp"
 #include "emulation/emulator.hpp"
 #include "symbolic/expr/walk.hpp"
@@ -42,10 +43,49 @@ namespace devmp::devirt::recovery::blocks {
         return m_now.m_shared.has( at ) && !is_in_no_memory( at ) && !is_kept_for( m_now.m_handling, at );
     }
 
-    bool c_static_machine::is_saved( const binary::c_address at ) const {
+    arch::x64::byte_cell_t c_static_machine::in_whole( const arch::x64::byte_cell_t& cell ) {
+        constexpr std::uint64_t k_bits{ 8 };
+        constexpr std::uint64_t k_byte{ 0xFF };
+
+        auto e{ m_demanded.in( cell.m_source, k_byte << cell.m_byte * k_bits ) };
+        auto at{ std::uint64_t{ cell.m_byte } * k_bits };
+
+        while ( true ) {
+            const auto& n{ m_arena.at( e ) };
+
+            if ( n.m_kind == e_kind::extract ) {
+                e = n.m_a;
+                continue;
+            }
+
+            const auto by{ n.m_kind == e_kind::shl || n.m_kind == e_kind::shr ? number( n.m_b ) : std::nullopt };
+
+            if ( !by )
+                break;
+
+            e = n.m_a;
+            at += n.m_kind == e_kind::shr ? *by : 0 - *by;
+        }
+
+        if ( at % k_bits != 0 || at / k_bits >= m_arena.at( e ).m_width )
+            return cell;
+
+        return { .m_source = e, .m_byte = static_cast< std::uint8_t >( at / k_bits ) };
+    }
+
+    bool c_static_machine::is_saved( const binary::c_address at ) {
         const auto* const cell{ m_now.m_stack.find( at ) };
 
-        return cell != nullptr && is_saved( cell->m_source, m_now.m_saved );
+        if ( cell == nullptr )
+            return false;
+
+        if ( is_saved( cell->m_source, m_now.m_saved ) || is_saved( in_whole( *cell ).m_source, m_now.m_saved ) )
+            return true;
+
+        // a join may have left the halves of a return address, each as a number of its own
+        const auto word{ number_at( at.align_down( k_word ) ) };
+
+        return word && vmprotect::is_return_address( m_image, binary::c_address{ *word } );
     }
 
     bool c_static_machine::is_saved( const id_t value, const std::set< std::string >& saved ) const {
@@ -171,8 +211,44 @@ namespace devmp::devirt::recovery::blocks {
         return value && c_emulator::in_stack( binary::c_address{ *value } );
     }
 
+    std::optional< emulation::taken_frame_t > c_static_machine::taken_here(
+        const vmprotect::c_stack_pointers::range_t& taken ) {
+        const auto [ from, to ]{ taken };
+
+        // the size of a reserve is made up
+        if ( const auto end{ m_now.m_reserve.m_from }; from < end && to > end - model::k_reserved_below )
+            return std::nullopt;
+
+        std::optional< std::size_t > base{ };
+        emulation::taken_frame_t     out{ .m_at = m_now.m_rip, .m_size = static_cast< std::uint64_t >( to - from ) };
+
+        for ( std::size_t r{ }; r < arch::k_gpr_count; ++r ) {
+            const auto value{ r != arch::k_rsp ? number( m_gpr[ r ] ) : std::nullopt };
+
+            if ( !value )
+                continue;
+
+            if ( *value == from.value( ) )
+                base = r;
+
+            // the VM reads its bytecode through this one, and has gone on since by no more than it read
+            if ( *value - ( m_now.m_bytecode.value( ) - k_word ) <= 2UZ * k_word )
+                out.m_registers.emplace_back( r, *value );
+        }
+
+        if ( !base || out.m_registers.empty( ) )
+            return std::nullopt;
+
+        out.m_base = *base;
+
+        return out;
+    }
+
     void c_static_machine::empty_frame( const vmprotect::c_stack_pointers::range_t& taken ) {
         const auto [ from, to ]{ taken };
+
+        if ( !m_keeps_addresses )
+            m_taken_frame = taken_here( taken );
 
         std::set< binary::c_address > addresses{ };
 
@@ -212,7 +288,7 @@ namespace devmp::devirt::recovery::blocks {
             const auto is_in_word{ [ & ]( const id_t e ) {
                 const auto to{ e != k_none ? number( e ) : std::nullopt };
 
-                return to && *to - ( at.value( ) - m_now.m_stack.find( at )->m_byte ) < k_word;
+                return to && *to - ( at.value( ) - in_whole( *m_now.m_stack.find( at ) ).m_byte ) < k_word;
             } };
 
             return is_saved( at )

@@ -40,7 +40,7 @@ namespace devmp::devirt::recovery::blocks {
         if ( m_callees == nullptr )
             return std::nullopt;
 
-        const auto back{ word_at( rsp( ) ) };
+        const auto back{ plain_word_at( rsp( ) ) };
         const auto returns_to{ number( back ) };
 
         effect_t out{ .m_kind = effect_t::e_kind::call, .m_rsp = rsp( ) };
@@ -148,7 +148,7 @@ namespace devmp::devirt::recovery::blocks {
 
             // only a part of the word may have been written
             for ( auto size{ k_word }; size != 0 && value == k_none; size /= 2 )
-                value = m_now.m_stack.load( m_arena, at, size );
+                value = read_stack( m_arena, m_now.m_stack, at, size );
 
             // or its first bytes were not
             if ( value == k_none )
@@ -410,15 +410,30 @@ namespace devmp::devirt::recovery::blocks {
         const auto made{
             std::ranges::find( m_now.m_last_calls, rsp - k_word, &decltype( m_now.m_last_calls )::value_type::first ) };
 
+        return rsp < c_emulator::k_entry_rsp && made != m_now.m_last_calls.end( ) && learn_no_return( made->second );
+    }
+
+    bool c_static_machine::learn_no_return( const emulation::call_site_t& call ) {
         // a pointer may lead to another function in the next run
-        if ( rsp >= c_emulator::k_entry_rsp || made == m_now.m_last_calls.end( ) || made->second.m_name.empty( ) )
+        if ( call.m_name.empty( ) )
             return false;
 
-        m_learned = made->second;
+        m_learned = call;
 
         fail( m_learned->m_name + " does not return" );
 
         return true;
+    }
+
+    bool c_static_machine::runs_into_another( const binary::c_address place ) {
+        const auto at{ m_image.rva_of( place ) };
+        const auto function{ at ? m_image.whole_function_begin( *at ) : std::nullopt };
+
+        return function
+            && function != m_image.whole_function_begin( *m_image.rva_of( m_entry ) )
+            && vmprotect::leads_to_vm( m_image, *function )
+            && !m_now.m_last_calls.empty( )
+            && learn_no_return( m_now.m_last_calls.back( ).second );
     }
 
 } // namespace devmp::devirt::recovery::blocks

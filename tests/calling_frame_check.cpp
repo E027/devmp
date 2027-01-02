@@ -13,15 +13,18 @@
 #include "calling_functions.hpp"
 #include "check.hpp"
 #include "devirt/judge/calling.hpp"
+#include "devirt/judge/moved_frame.hpp"
 #include "devirt/recovery/paths/read_run.hpp"
 #include "devirt/replay/heads.hpp"
 #include "devirt/vmprotect/discover.hpp"
+#include "recovered_code.hpp"
 
 namespace devmp::tests {
 
     namespace {
 
         constexpr std::uint32_t k_inner{ k_text + 0x40 };
+        constexpr std::size_t   k_rbp{ 5 };
 
         /// @brief a function that calls one inside the VM, which keeps rbx for its caller by a push and in its home,
         ///        and calls another
@@ -111,7 +114,6 @@ namespace devmp::tests {
         ///        stack pointer is this time
         void check_entered_inside( ) {
             constexpr std::uint32_t k_begins{ k_inner + 0x1B };
-            constexpr std::size_t   k_rbp{ 5 };
 
             for ( const auto aligned : std::to_array< std::uint8_t >( { 0, 8 } ) ) {
                 const auto image{ emulation::c_program::load( works_inside( aligned ) ) };
@@ -272,6 +274,204 @@ namespace devmp::tests {
                 written_in_frame( takes_a_frame( false ) ) == std::set{ local, end - ( 2UZ * k_word ), end - k_word } );
         }
 
+        constexpr std::uint32_t k_bytecode{ k_text + 0x200 };
+        constexpr std::uint32_t k_taken{ k_text + 0x42 }; ///< the instruction behind the one that takes the frame
+
+        /// @brief a function in a tiny VM with rbp as the stack pointer, which reads its bytecode through rsi. the VM
+        ///        leaves 1234h where the function then has its frame. the function never writes that word, but passes
+        ///        it on
+        [[nodiscard]] bytes_t passes_what_is_left( ) {
+            bytes_t code{ 0x48, 0x89, 0x6C, 0x24, 0x08 }; // mov [ rsp + 8 ], rbp
+
+            plain( code, { 0x48, 0x89, 0x74, 0x24, 0x10 } );                   // mov [ rsp + 10h ], rsi
+            plain( code, { 0x48, 0x8B, 0xEC } );                               // mov rbp, rsp
+            plain( code, { 0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00 } );       // sub rsp, 100h
+            plain( code, { 0x48, 0x83, 0xC5, 0xF0 } );                         // add rbp, -10h
+            to( code, { 0x48, 0x8D, 0x35 }, k_bytecode );                      // lea rsi, [ bytecode ]
+            plain( code, { 0x8B, 0x06 } );                                     // mov eax, [ rsi ]
+            plain( code, { 0x48, 0xC7, 0x45, 0xF0, 0x34, 0x12, 0, 0 } );       // mov qword [ rbp - 10h ], 1234h
+            plain( code, { 0x4C, 0x8D, 0x5D, 0xC8 } );                         // lea r11, [ rbp - 38h ]
+            plain( code, { 0x4C, 0x89, 0x5D, 0x08, 0x4C, 0x8B, 0x5D, 0x08 } ); // it goes through [ rbp + 8 ]
+            plain( code, { 0x49, 0x8B, 0xEB } );                               // mov rbp, r11
+            plain( code, { 0x4C, 0x8D, 0x15, 0x03, 0x00, 0x00, 0x00 } );       // lea r10, [ next ]
+            plain( code, { 0x41, 0xFF, 0xE2 } );                               // jmp r10
+            plain( code, { 0x48, 0x8B, 0x55, 0x28 } );                         // mov rdx, [ rbp + 28h ]
+            plain( code, { 0x48, 0x8B, 0xE5 } );                               // mov rsp, rbp
+            to( code, { 0xFF, 0x15 }, k_slots );
+            plain( code, { 0x33, 0xC0, 0x48, 0x83, 0xC4, k_own_frame } ); // xor eax, eax; add rsp, 48h
+            plain( code, { 0x48, 0x8B, 0x6C, 0x24, 0x08 } );              // mov rbp, [ rsp + 8 ]
+            plain( code, { 0x48, 0x8B, 0x74, 0x24, 0x10, 0xC3 } );        // mov rsi, [ rsp + 10h ]; ret
+
+            return in_protector( called( code ) );
+        }
+
+        /// @brief such a word is a number that is the same in each run, but new code cannot have it
+        void check_what_is_left( ) {
+            expect_equal( "a word the VM left in the frame, passed on", tried_in( passes_what_is_left( ) ).m_why, "" );
+        }
+
+        /// @brief the second argument that function passes on if the first @p size bytes of its frame are junk when
+        ///        register @p r is @p value. the frame is at @p base
+        [[nodiscard]] std::uint64_t left_if(
+            const std::uint64_t size,
+            const std::size_t   r,
+            const std::uint64_t value,
+            const bool          inside = true,
+            const std::size_t   base   = k_rbp ) {
+            const auto image{ emulation::c_program::load( passes_what_is_left( ) ) };
+
+            expect_equal( "the program loads", image ? "" : image.error( ), "" );
+
+            if ( !image )
+                return 0;
+
+            emulation::c_emulator        emulator{ *image, emulation::e_call_mode::oracle };
+            devirt::vmprotect::c_callees callees{ *image };
+
+            const auto  run{ devirt::recovery::run_with(
+                emulator, devirt::recovery::own_calls_of( callees ), k_function,
+                { .m_junk         = { .m_seed = 1, .m_inside = inside },
+                  .m_taken_frames = { { .m_at        = image->address_of( binary::c_rva{ k_taken } ),
+                                        .m_registers = { { r, value } },
+                                        .m_base      = base,
+                                        .m_size      = size } } },
+                1000 ) };
+            const auto& calls{ run.m_result.m_outside };
+
+            expect_true( "it makes one call", calls.size( ) == 1 );
+
+            return calls.empty( ) ? 0 : calls.front( ).m_arguments[ 1 ];
+        }
+
+        /// @brief how much of the memory gets junk, and when
+        void check_junk_in_frame( ) {
+            constexpr std::size_t   k_rsi{ 6 };
+            constexpr std::uint64_t k_left{ 0x1234 };
+            constexpr std::uint64_t k_place{ 0x28 }; ///< where the word is, from the beginning of the frame
+
+            const auto bytecode{ ( k_base + k_bytecode ).value( ) };
+
+            expect_true( "a word in it is junk", left_if( k_place + k_word, k_rsi, bytecode ) != k_left );
+            expect_true( "one past it is not", left_if( k_place, k_rsi, bytecode ) == k_left );
+            expect_true(
+                "elsewhere in the bytecode it is not", left_if( k_place + k_word, k_rsi, bytecode + 1 ) == k_left );
+            expect_true(
+                "nor in a run without junk inside", left_if( k_place + k_word, k_rsi, bytecode, false ) == k_left );
+            expect_true(
+                "a frame below the end of the stack is left alone",
+                left_if( k_place + k_word, k_rsi, bytecode, true, arch::k_rax ) == k_left );
+            expect_true( "one that goes past the return address too", left_if( 0x1000, k_rsi, bytecode ) == k_left );
+        }
+
+        /// @brief a function in a tiny VM that takes 48h bytes for its frame, or 88h if it is given 0. the handler that
+        ///        uses the frame first is the same, but the VM has its own data further down then
+        [[nodiscard]] bytes_t takes_one_of_two( ) {
+            bytes_t code{ 0x48, 0x89, 0x6C, 0x24, 0x08 }; // mov [ rsp + 8 ], rbp
+
+            plain( code, { 0x48, 0x89, 0x74, 0x24, 0x10 } );                   // mov [ rsp + 10h ], rsi
+            plain( code, { 0x4C, 0x8B, 0xC4, 0x48, 0x8B, 0xEC } );             // mov r8, rsp; mov rbp, rsp
+            plain( code, { 0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00 } );       // sub rsp, 100h
+            plain( code, { 0x48, 0x83, 0xC5, 0xF0 } );                         // add rbp, -10h
+            to( code, { 0x48, 0x8D, 0x35 }, k_bytecode );                      // lea rsi, [ bytecode ]
+            plain( code, { 0x8B, 0x06 } );                                     // mov eax, [ rsi ]
+            plain( code, { 0x85, 0xC9, 0x74, 0x06 } );                         // test ecx, ecx; je more
+            plain( code, { 0x4C, 0x8D, 0x5D, 0xC8, 0xEB, 0x0B } );             // lea r11, [ rbp - 38h ]; jmp both
+            plain( code, { 0x4C, 0x8D, 0x5D, 0x88 } );                         // more: lea r11, [ rbp - 78h ]
+            plain( code, { 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00 } );       // sub rsp, 80h
+            plain( code, { 0x4C, 0x89, 0x5D, 0x08, 0x4C, 0x8B, 0x5D, 0x08 } ); // both: it goes through [ rbp + 8 ]
+            plain( code, { 0x49, 0x8B, 0xEB } );                               // mov rbp, r11
+            plain( code, { 0x4C, 0x8D, 0x15, 0x03, 0x00, 0x00, 0x00 } );       // lea r10, [ next ]
+            plain( code, { 0x41, 0xFF, 0xE2 } );                               // jmp r10
+            plain( code, { 0x48, 0x8B, 0x55, 0x28 } );                         // mov rdx, [ rbp + 28h ]
+            plain( code, { 0x49, 0x8B, 0xE0 } );                               // mov rsp, r8
+            plain( code, { 0x48, 0x8B, 0x6C, 0x24, 0x08 } );                   // mov rbp, [ rsp + 8 ]
+            plain( code, { 0x48, 0x8B, 0x74, 0x24, 0x10 } );                   // mov rsi, [ rsp + 10h ]
+            plain( code, { 0x33, 0xC0, 0xC3 } );                               // xor eax, eax; ret
+
+            return in_protector( called( code ) );
+        }
+
+        /// @brief see lifted_function_t::m_taken_frames, of the function of @p file
+        [[nodiscard]] std::vector< emulation::taken_frame_t > taken_frames_of(
+            const bytes_t& file, const bool keeps_addresses = false ) {
+            const auto image{ emulation::c_program::load( file ) };
+
+            expect_equal( "the program loads", image ? "" : image.error( ), "" );
+
+            if ( !image )
+                return { };
+
+            diagnostics::c_journal       log{ };
+            devirt::vmprotect::c_callees callees{ *image };
+
+            const auto lifted{ devirt::recovery::blocks::lift(
+                *image, k_function, &callees, log, { .m_keeps_addresses = keeps_addresses } ) };
+
+            expect_equal( "it is recovered", lifted ? "" : lifted.error( ).m_why, "" );
+
+            return lifted ? ( *lifted )->m_taken_frames : std::vector< emulation::taken_frame_t >{ };
+        }
+
+        /// @brief a run shows which handler it is in, not how much it has taken. more than the least is not safe to
+        ///        overwrite then
+        void check_two_frames( ) {
+            const auto file{ takes_one_of_two( ) };
+            const auto frames{ taken_frames_of( file ) };
+
+            expect_equal( "one place", std::to_string( frames.size( ) ), "1" );
+            expect_true( "the smaller one", !frames.empty( ) && frames.front( ).m_size == k_own_frame );
+            expect_true( "none if what the VM left counts", taken_frames_of( file, true ).empty( ) );
+        }
+
+        /// @brief a function in a tiny VM that takes as much memory as rcx says, and passes its address on
+        [[nodiscard]] bytes_t takes_by_a_value( ) {
+            constexpr std::uint32_t k_taking{ k_text + 0x400 };
+            constexpr std::uint32_t k_moved{ k_vm_code - k_text }; ///< the code is written for k_text
+
+            bytes_t code{ 0x53, 0x55, 0x56 }; // push rbx; push rbp; push rsi
+
+            plain( code, { 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0xDC } );       // sub rsp, 30h; mov rbx, rsp
+            plain( code, { 0x8B, 0xC1, 0x25, 0xF0, 0x0F, 0x00, 0x00 } );       // mov eax, ecx; and eax, 0FF0h
+            plain( code, { 0x48, 0x83, 0xC0, 0x10 } );                         // add rax, 10h
+            to( code, { 0xE8 }, k_taking - k_moved );                          // call probe
+            plain( code, { 0x48, 0x8B, 0xEC } );                               // mov rbp, rsp
+            plain( code, { 0x48, 0x81, 0xEC, 0x00, 0x01, 0x00, 0x00 } );       // sub rsp, 100h
+            plain( code, { 0x48, 0x83, 0xC5, 0xF0 } );                         // add rbp, -10h
+            to( code, { 0x48, 0x8D, 0x35 }, k_bytecode );                      // lea rsi, [ bytecode ]
+            plain( code, { 0x44, 0x8B, 0x0E } );                               // mov r9d, [ rsi ]
+            plain( code, { 0x48, 0xF7, 0xD8 } );                               // neg rax
+            plain( code, { 0x4C, 0x8D, 0x5C, 0x05, 0x10 } );                   // lea r11, [ rbp + rax + 10h ]
+            plain( code, { 0x49, 0x8D, 0xA3, 0x00, 0xFF, 0xFF, 0xFF } );       // lea rsp, [ r11 - 100h ]
+            plain( code, { 0x4C, 0x89, 0x5D, 0x08, 0x4C, 0x8B, 0x5D, 0x08 } ); // it goes through [ rbp + 8 ]
+            plain( code, { 0x49, 0x8B, 0xEB } );                               // mov rbp, r11
+            plain( code, { 0x4C, 0x8D, 0x15, 0x03, 0x00, 0x00, 0x00 } );       // lea r10, [ next ]
+            plain( code, { 0x41, 0xFF, 0xE2 } );                               // jmp r10
+            plain( code, { 0x89, 0x55, 0x20, 0x48, 0x8B, 0xE5 } );             // mov [ rbp + 20h ], edx; mov rsp, rbp
+            plain( code, { 0x48, 0x8D, 0x4C, 0x24, 0x20 } );                   // lea rcx, [ rsp + 20h ]
+            to( code, { 0xFF, 0x15 }, k_slots - k_moved );
+            plain( code, { 0x8B, 0x44, 0x24, 0x20, 0x48, 0x8B, 0xE3 } );       // mov eax, [ rsp + 20h ]; mov rsp, rbx
+            plain( code, { 0x48, 0x83, 0xC4, 0x30, 0x5E, 0x5D, 0x5B, 0xC3 } ); // add rsp, 30h; pop the three; ret
+
+            bytes_t enters{ };
+
+            to( enters, { 0xE9 }, k_vm_code );
+
+            auto file{ called( enters ) };
+
+            std::ranges::copy( code, file.begin( ) + k_vm_code );
+            std::ranges::copy( k_probe, file.begin( ) + k_taking );
+
+            return file;
+        }
+
+        /// @brief how much that is only a run knows
+        void check_unknown_size( ) {
+            const auto file{ takes_by_a_value( ) };
+
+            expect_true( "a frame of an unknown size", taken_frames_of( file ).empty( ) );
+            expect_equal( "and it is native", tried_in( file ).m_why, "" );
+        }
+
         /// @brief a piece of the VM: it calls something with rsp above the place where it was entered, and then has its
         ///        stack pointer even higher. run on its own it looks like a function
         [[nodiscard]] bytes_t works_above( ) {
@@ -390,17 +590,19 @@ namespace devmp::tests {
             expect_true( "where one that came back had its own", by_last( inner, { } ) );
 
             // what is given is the address of an argument, 50h past the variable
-            const auto from_arguments{ [ & ]( const std::int64_t further, const std::size_t size ) {
+            const auto from_arguments{ [ & ](
+                                           const std::int64_t further, const std::size_t size,
+                                           const binary::c_address home   = emulation::c_emulator::k_home,
+                                           const frames_t&         frames = { } ) {
                 constexpr std::uint64_t k_was{ 0x5000 };
 
                 devirt::judge::calling_input_t input{ };
                 devirt::judge::seen_run_t      seen{ };
 
-                const auto home{ emulation::c_emulator::k_home };
-
                 input.m_calls.resize( 1 );
                 seen.m_calls.resize( 1 );
                 seen.m_calls.front( ).m_arguments = { { .m_value = home.value( ) } };
+                seen.m_calls.front( ).m_frames    = frames;
 
                 input.m_given.m_answers.resize( 1 );
                 input.m_given.m_answers.front( ).m_writes.push_back(
@@ -414,6 +616,73 @@ namespace devmp::tests {
             expect_true( "in the arguments", !from_arguments( 0x28, 8 ) );
             expect_true( "from them into the frame", from_arguments( -0x40, 8 ) );
             expect_true( "from them over the return address", from_arguments( -8, 8 ) );
+
+            // the same where they are the arguments of a function called inside the VM
+            expect_true( "in the arguments of that", !from_arguments( 0x28, k_word, saved, inner ) );
+            expect_true( "from them into its frame", from_arguments( -0x40, k_word, saved, inner ) );
+            expect_true( "from them over its return address", from_arguments( -8, k_word, saved, inner ) );
+        }
+
+        /// @brief memory of a variable size has a distance of its own, and only the frame that it is in has two
+        void check_memory_in_frames( ) {
+            using devirt::judge::c_moved_frame;
+
+            constexpr auto k_inner_end{ emulation::c_emulator::k_entry_rsp - 0x200U };
+            constexpr auto k_in_inner{ k_inner_end - 0x100U };
+            constexpr auto k_in_outer{ emulation::c_emulator::k_entry_rsp - 0x100U };
+
+            devirt::judge::seen_run_t::call_t call{ };
+
+            call.m_frames = { { .m_end = k_inner_end } };
+
+            const auto with_memory{ [ &call ]( const binary::c_address at ) {
+                c_moved_frame out{ devirt::judge::calling_input_t::taken_t{ .m_below = at, .m_passed = 0x20 }, 0, { } };
+
+                out.look_at( &call );
+
+                return out;
+            } };
+            const auto fits{ []( c_moved_frame& in, const binary::c_address at, const std::uint64_t by ) {
+                return in.fits( at.value( ), at.value( ) + by );
+            } };
+
+            for ( const auto& [ memory, other ] :
+                  { std::pair{ k_in_inner, k_in_outer }, std::pair{ k_in_outer, k_in_inner } } ) {
+                auto frames{ with_memory( memory ) };
+
+                expect_true( "the memory", fits( frames, memory, 0x10 ) );
+                expect_true( "the rest of that frame", fits( frames, memory + 0x80, 0x30 ) );
+                expect_true( "which is as far everywhere", !fits( frames, memory + 0x90, 0x10 ) );
+                expect_true( "the other frame", fits( frames, other, 0x50 ) );
+                expect_true( "has no second distance", !fits( frames, other + 0x80, 0x70 ) );
+                expect_true(
+                    "what was called may know a word of it",
+                    !frames.is_unowned( { .m_at = other + 8, .m_fixed = true } ) );
+                expect_true(
+                    "each is known by its place",
+                    frames.distances_of( memory + 8 ) == std::vector< std::uint64_t >{ 0x10 }
+                        && frames.distances_of( memory + 0x88 ) == std::vector< std::uint64_t >{ 0x30 }
+                        && frames.distances_of( other + 8 ) == std::vector< std::uint64_t >{ 0x50 } );
+            }
+        }
+
+        /// @brief a return address that was put on the stack in two halves is no variable that the function gives away
+        void check_half_return_address( ) {
+            const auto stores{ []( const std::uint8_t upper_half ) {
+                // sub rsp, 48h; mov dword ptr [ rsp + 30h ], lower half; mov dword ptr [ rsp + 34h ], upper half;
+                // lea rcx, [ rsp + 20h ]; call [ slot 0 ]; add rsp, 48h; ret
+                bytes_t code{ 0x48, 0x83, 0xEC, 0x48,       0xC7, 0x44, 0x24, 0x30, 0,    0,    0,    0,   0xC7,
+                              0x44, 0x24, 0x34, upper_half, 0,    0,    0,    0x48, 0x8D, 0x4C, 0x24, 0x20 };
+
+                put( code, 8, static_cast< std::uint32_t >( ( k_base + k_caller + 5U ).value( ) ) );
+                to( code, { 0xFF, 0x15 }, k_slots );
+                plain( code, { 0x48, 0x83, 0xC4, 0x48, 0xC3 } );
+
+                return tried( code ).m_stores;
+            } };
+
+            expect_equal( "a return address in halves", std::to_string( stores( 1 ) ), "0" );
+            expect_true( "two other numbers", stores( 2 ) != 0 );
         }
 
         /// @brief the frame of another function on the stack is as far as it is by itself, and the home of its
@@ -690,6 +959,52 @@ namespace devmp::tests {
             expect_true( "a number of its own", !is_same( program_with( 3, 2 ), { function, inner, alike } ) );
         }
 
+        /// @brief a function that returns a bool in al, with a part of an address still above it
+        void check_result_over_address( ) {
+            const auto made{ with( { 0x48, 0x8B, 0xC4, 0x32, 0xC0, 0xC3 } ) }; // mov rax, rsp; xor al, al; ret
+
+            const auto* const image{ made.m_image.get( ) };
+
+            if ( image == nullptr )
+                return;
+
+            const auto known_with{ [ image ]( const bytes_t& one, const bytes_t& other ) {
+                emulation::c_emulator      explorer{ *image };
+                emulation::c_emulator_pool oracles{ *image, 2, emulation::e_call_mode::oracle };
+                emulation::c_emulator_pool there{ *image, 2, emulation::e_call_mode::elsewhere };
+
+                auto known{ devirt::judge::watch_calls(
+                    *image, oracles, k_function, std::array{ devirt::judge::calling_input_t{ } } ) };
+
+                std::ignore =
+                    devirt::judge::depends_on_circumstances( *image, there, explorer, k_function, known, [ & ]( ) {
+                        std::vector< emulation::c_program > shown{ };
+
+                        shown.push_back( std::move( *with( one ).m_image ) );
+                        shown.push_back( std::move( *with( other ).m_image ) );
+
+                        return shown;
+                    } );
+
+                return known;
+            } };
+
+            const bytes_t whole{ 0x48, 0x8D, 0x44, 0x24, 0xE0, 0xC3 }; // lea rax, [ rsp - 20h ]; ret
+
+            // xor eax, eax; ret, and or rax, -1; xor al, al; ret
+            const auto right{ known_with( { 0x31, 0xC0, 0xC3 }, { 0x48, 0x83, 0xC8, 0xFF, 0x32, 0xC0, 0xC3 } ) };
+            const auto wrong{ known_with( whole, whole ) };
+
+            expect_true( "it runs", right.size( ) == 1 && wrong.size( ) == 1 );
+
+            if ( right.empty( ) || wrong.empty( ) )
+                return;
+
+            expect_true( "the bytes above it are not compared", right.front( ).m_seen.m_rax.m_known == 0xFF );
+            expect_equal( "it is false", different( with( { 0x31, 0xC0, 0xC3 } ), right ), "" );
+            expect_true( "an address in its place", different( with( whole ), wrong ).contains( "it returns" ) );
+        }
+
         /// @brief a return address that is used as a value has to be right in the new code, even if it looks like a
         ///        leftover in a register
         void check_used_return_address( ) {
@@ -735,13 +1050,20 @@ namespace devmp::tests {
     } // namespace
 
     static int run( ) {
+        check_result_over_address( );
         check_used_return_address( );
         check_writes_elsewhere( );
         check_whose_frame( );
+        check_memory_in_frames( );
+        check_half_return_address( );
         check_frame_of_another( );
         check_home_given_away( );
         check_last_argument( );
         check_frame_taken( );
+        check_what_is_left( );
+        check_junk_in_frame( );
+        check_two_frames( );
+        check_unknown_size( );
         check_above_its_stack( );
         check_read_or_not( );
         check_passed_inside( );

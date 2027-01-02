@@ -22,6 +22,7 @@
 #include "devirt/codegen/ir_writer.hpp"
 #include "devirt/judge/choose.hpp"
 #include "devirt/recovery/refusal.hpp"
+#include "devirt/restored_imports.hpp"
 #include "devirt/vmprotect/discover.hpp"
 #include "devirt/vmprotect/left_code.hpp"
 #include "devirt/vmprotect/native_code.hpp"
@@ -97,9 +98,7 @@ namespace devmp::devirt {
             if ( !rebuilt )
                 return std::unexpected( rebuilt.error( ) );
 
-            const auto after{ emulation::c_program::load( rebuilt->m_file ).and_then( [ & ]( const auto& loaded ) {
-                return loaded.with_headers_of( image );
-            } ) };
+            const auto after{ image.reloaded( rebuilt->m_file ) };
 
             if ( !after )
                 return std::unexpected( std::format( "the rebuilt file does not load: {}", after.error( ) ) );
@@ -167,7 +166,7 @@ namespace devmp::devirt {
             out.push_back( *reach.m_enters_vm );
 
         // a stub may enter the VM by changing its return address. only running it shows that
-        const auto rest{ emulation::c_program::load( returning( file, functions ) ) };
+        const auto rest{ image.reloaded( returning( file, functions ) ) };
 
         if ( !rest )
             return { binary::c_rva{ } }; // unknown, so the VM has to stay
@@ -232,23 +231,23 @@ namespace devmp::devirt {
             return binary::pe::c_file::parse( std::move( editor ).finish( ) );
         }
 
-        /// @brief moves @p file to the usual base of linkers if its own is a power of two. none if it is not, or if the
-        ///        file cannot be moved
-        /// @note functions compute with powers of two and with one less than these, for example to extend a sign. such
-        ///       a number would be mistaken for an address in the image
-        [[nodiscard]] std::optional< binary::pe::c_file > moved_off_a_number(
-            const binary::pe::c_file& file, const emulation::c_program& image ) {
-            constexpr binary::c_address k_usual{ 0x1'4000'0000 };
+    } // namespace
 
-            const auto fields{ image.relocations( ) };
+    std::optional< binary::pe::c_file > moved_off_a_number(
+        const binary::pe::c_file& file, const emulation::c_program& image ) {
+        constexpr binary::c_address k_usual{ 0x1'4000'0000 };
 
-            if ( !std::has_single_bit( file.base( ).value( ) ) || !fields || fields->empty( ) )
-                return std::nullopt;
+        const auto fields{ image.relocations( ) };
 
-            auto out{ rebased( file, k_usual ) };
+        if ( !std::has_single_bit( file.base( ).value( ) ) || !fields || fields->empty( ) )
+            return std::nullopt;
 
-            return out ? std::optional{ *std::move( out ) } : std::nullopt;
-        }
+        auto out{ rebased( file, k_usual ) };
+
+        return out ? std::optional{ *std::move( out ) } : std::nullopt;
+    }
+
+    namespace {
 
         [[nodiscard]] std::expected< result_t, std::string > moved_back(
             result_t result, const binary::c_address base ) {
@@ -374,7 +373,8 @@ namespace devmp::devirt {
             const auto search{ [ & ]( emulation::c_emulator& explorer, const std::size_t i ) {
                 auto& report{ out.m_reports[ i ] };
 
-                report.m_rva = found[ i ].m_head_rva;
+                report.m_rva    = found[ i ].m_head_rva;
+                report.m_listed = image.function_begin( report.m_rva ) == report.m_rva;
 
                 const diagnostics::c_task task{ std::format( "{:#x}", report.m_rva ) };
 
@@ -489,21 +489,51 @@ namespace devmp::devirt {
         return result;
     }
 
+    /// @brief the same for a file that may hide its imports
+    static std::expected< result_t, std::string > with_imports(
+        const binary::pe::c_file&                                file,
+        const emulation::c_program&                              image,
+        const options_t&                                         options,
+        const std::function< void( const function_report_t& ) >& done ) {
+        if ( !hides_imports( file, image ) )
+            return devirtualize_there( file, image, options, done );
+
+        const auto restored{ restore_imports( file, image, options.m_program ) };
+
+        // the functions look first whether the loader has run, and without it none of them gets any further
+        if ( !restored )
+            return std::unexpected( restored.error( ) );
+
+        return devirtualize_there( restored->m_file, restored->m_image, options, done )
+            .transform( [ & ]( result_t result ) {
+                result.m_references = restored->m_references;
+                return result;
+            } );
+    }
+
     std::expected< result_t, std::string > devirtualize(
         const binary::pe::c_file&                                file,
         const emulation::c_program&                              image,
         const options_t&                                         options,
         const std::function< void( const function_report_t& ) >& done ) {
-        const auto moved{ moved_off_a_number( file, image ) };
+        // the new code goes into a section of its own, and so do the slots of hidden imports
+        const auto sections{ hides_imports( file, image ) ? 2UZ : 1UZ };
+        const auto ready{
+            binary::pe::with_header_room( moved_off_a_number( file, image ).value_or( file ), sections ) };
 
-        if ( !moved )
-            return devirtualize_there( file, image, options, done );
+        if ( !ready )
+            return std::unexpected( ready.error( ) );
 
-        return emulation::c_program::load( *moved )
-            .and_then( [ & ]( const emulation::c_program& there ) {
-                return devirtualize_there( *moved, there, options, done );
-            } )
-            .and_then( [ & ]( result_t result ) { return moved_back( std::move( result ), file.base( ) ); } );
+        if ( ready->bytes( ) == file.bytes( ) )
+            return with_imports( file, image, options, done );
+
+        return emulation::c_program::load( *ready )
+            .and_then(
+                [ & ]( const emulation::c_program& there ) { return with_imports( *ready, there, options, done ); } )
+            .and_then( [ & ]( result_t result ) -> std::expected< result_t, std::string > {
+                return ready->base( ) != file.base( ) ? moved_back( std::move( result ), file.base( ) )
+                                                      : std::move( result );
+            } );
     }
 
 } // namespace devmp::devirt

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -30,6 +32,10 @@ namespace devmp::devirt::recovery::blocks {
 
         [[nodiscard]] const separators_t& separators( ) const noexcept { return m_separators; }
 
+        /// @brief words of the stack in which some path had a number in one half and something else in the other. the
+        ///        VM packs its key together with garbage. as one part such a word loses the number at a join
+        [[nodiscard]] const std::set< location_t >& halved( ) const noexcept { return m_halved; }
+
         /// @brief @p e had to be a number in the code from @p b on. goes back to the joins where every path had brought
         ///        one, and makes these locations separators. false if there are no such joins
         bool separate_paths( symbolic::id_t e, block_index_t b );
@@ -53,11 +59,19 @@ namespace devmp::devirt::recovery::blocks {
         [[nodiscard]] std::vector< std::pair< block_index_t, symbolic::id_t > > arrivals(
             block_index_t q, const location_t& l ) const;
 
+        /// @brief looks for halves with numbers in @p from and in the words it was copied from at earlier joins
+        void halve( part_at_t from );
+
+        /// @brief whether @p v, which depends on the parts @p of, is a number on each path. 0 does not count, it is
+        ///        above any smaller value
+        [[nodiscard]] bool is_made_of_numbers( symbolic::id_t v, std::span< const part_at_t > of ) const;
+
         const symbolic::c_arena& m_arena;
         const c_static_machine&  m_machine;
         c_parts&                 m_parts;
         const blocks_t&          m_blocks;
         separators_t             m_separators;
+        std::set< location_t >   m_halved{ };
     };
 
 } // namespace devmp::devirt::recovery::blocks

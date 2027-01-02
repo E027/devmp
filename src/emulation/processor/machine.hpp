@@ -76,7 +76,7 @@ namespace devmp::emulation {
     struct machine_options_t {
         e_mode        m_mode{ e_mode::record };
         std::uint64_t m_cycles_per_step{ 4 }; ///< of rdtsc
-        processor_t   m_processor{ &machine_cpuid };
+        computer_t    m_computer{ };
     };
 
     struct run_options_t {

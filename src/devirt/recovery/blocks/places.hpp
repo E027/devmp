@@ -18,6 +18,7 @@
 #include "devirt/model/effects.hpp"
 #include "devirt/recovery/blocks/state.hpp"
 #include "devirt/vmprotect/stack_pointer.hpp"
+#include "emulation/emulator.hpp"
 #include "symbolic/expr/expr.hpp"
 
 namespace devmp::devirt::recovery::blocks {
@@ -85,6 +86,7 @@ namespace devmp::devirt::recovery::blocks {
 
         bool m_foreign{ }; ///< a value of the program on all paths, see context_t::m_foreign
         bool m_saved{ };   ///< something kept for later on all paths, see context_t::m_saved
+        bool m_taken{ };   ///< reserve_t::m_size on all paths
 
         /// how many of the low bytes can be other than 0. a jump table needs to know how large its index may be
         std::uint8_t m_bytes{ sizeof( std::uint64_t ) };
@@ -131,6 +133,8 @@ namespace devmp::devirt::recovery::blocks {
         };
 
         std::vector< caught_t > m_caught{ }; ///< by effect, in the order of c_effect_tree::node_t::m_caught
+
+        std::vector< emulation::taken_frame_t > m_taken_frames{ };
     };
 
     /// @brief the code from one place up to the next ones

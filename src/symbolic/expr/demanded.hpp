@@ -64,7 +64,7 @@ namespace devmp::symbolic {
         /// @brief @p e over operands that were asked for the bits needed. none if one of them is missing
         [[nodiscard]] std::optional< id_t > made( id_t e, std::uint64_t bits );
 
-        /// @brief the bits @p bits of an and, an or or a sum that carries nothing, over the operands @p of
+        /// @brief the bits @p bits of an and or an or, over the operands @p of
         [[nodiscard]] id_t masked( const node_t& n, const operands_t& of, std::uint64_t bits );
 
         /// @brief the bits @p bits of the shift @p n by a constant, over @p moved

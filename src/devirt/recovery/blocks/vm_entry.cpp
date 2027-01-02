@@ -35,6 +35,71 @@ namespace devmp::devirt::recovery::blocks {
             return arch::k_win64.volatiles( ).has_gpr( r ) ? std::string{ } : entry_name( r );
         }
 
+        [[nodiscard]] std::optional< binary::c_address > in_stack( const symbolic::c_arena& arena, const id_t e ) {
+            const auto number{ arena.constant_of( e ) };
+
+            if ( !number || !c_emulator::in_stack( binary::c_address{ *number } ) )
+                return std::nullopt;
+
+            return binary::c_address{ *number };
+        }
+
+        /// @brief the highest address in the stack that a register has in @p s: the one closest to the caller
+        [[nodiscard]] std::optional< binary::c_address > highest_in_stack(
+            const symbolic::c_arena& arena, const state_t& s ) {
+            std::optional< binary::c_address > out{ };
+
+            for ( std::size_t r{ }; r < arch::k_gpr_count; ++r )
+                if ( const auto at{ in_stack( arena, s.m_gpr[ r ] ) }; at && *at <= c_emulator::k_entry_rsp )
+                    out = std::max( out, at );
+
+            return out;
+        }
+
+        /// @brief what a function is given in registers, and what it has to preserve
+        [[nodiscard]] std::set< std::string > names_at_entry( ) {
+            std::set< std::string > out{ };
+
+            for ( std::size_t r{ }; r < arch::k_gpr_count; ++r )
+                if ( const auto name{ name_of( r ) }; r != arch::k_rsp && !name.empty( ) )
+                    out.insert( name );
+
+            return out;
+        }
+
+        /// @brief whether the VM has all registers of the caller on the stack from @p from on. it puts them there to go
+        ///        from one block of bytecode to another
+        [[nodiscard]] bool has_registers_on_stack(
+            symbolic::c_arena& arena, const state_t& s, const binary::c_address from ) {
+            auto missing{ names_at_entry( ) };
+
+            for ( auto at{ from }; at < c_emulator::k_entry_rsp; at += k_word )
+                if ( const auto held{ s.m_stack.load( arena, at, k_word ) };
+                     held != k_none && arena.at( held ).m_kind == e_kind::symbol )
+                    missing.erase( arena.at( held ).m_symbol );
+
+            return missing.empty( );
+        }
+
+        /// @brief whether something there is computed from these registers. a byte of one, wherever it is now, is not
+        [[nodiscard]] bool has_computed_on_stack(
+            c_static_machine& machine, const state_t& s, const binary::c_address from ) {
+            const auto&             arena{ machine.arena( ) };
+            const auto&             cells{ s.m_stack.cells( ) };
+            const auto              end{ cells.lower_bound( c_emulator::k_entry_rsp ) };
+            std::set< id_t >        seen{ };
+            std::set< std::string > used{ };
+
+            for ( auto cell{ cells.lower_bound( from ) }; cell != end; ++cell )
+                if ( const auto source{ machine.in_whole( cell->second ).m_source };
+                     arena.at( source ).m_kind != e_kind::symbol && seen.insert( source ).second )
+                    arena.collect_symbols( source, used );
+
+            return std::ranges::any_of( names_at_entry( ), [ &used ]( const auto& name ) {
+                return used.contains( name );
+            } );
+        }
+
         /// @brief how far the stack of a call is from the one of the first state
         struct shift_t {
             binary::c_address m_from{ }; ///< the registers of the caller begin here
@@ -89,25 +154,6 @@ namespace devmp::devirt::recovery::blocks {
 
     } // namespace
 
-    std::optional< binary::c_address > c_vm_entry::in_stack( const id_t e ) const {
-        const auto number{ m_arena.constant_of( e ) };
-
-        if ( !number || !c_emulator::in_stack( binary::c_address{ *number } ) )
-            return std::nullopt;
-
-        return binary::c_address{ *number };
-    }
-
-    std::optional< binary::c_address > c_vm_entry::highest_in_stack( ) const {
-        std::optional< binary::c_address > out{ };
-
-        for ( std::size_t r{ }; r < arch::k_gpr_count; ++r )
-            if ( const auto at{ in_stack( m_first.m_gpr[ r ] ) }; at && *at <= c_emulator::k_entry_rsp )
-                out = std::max( out, at );
-
-        return out;
-    }
-
     state_t c_vm_entry::begin( state_t state ) {
         m_first = state;
 
@@ -129,17 +175,17 @@ namespace devmp::devirt::recovery::blocks {
 
     std::expected< c_vm_entry::call_t, id_t > c_vm_entry::call( const state_t& now ) {
         // the VM puts the registers on the stack last. its own data is further down
-        const auto rsp{ in_stack( m_first.m_gpr[ arch::k_rsp ] ) };
-        const auto highest{ highest_in_stack( ) };
+        const auto rsp{ in_stack( m_arena, m_first.m_gpr[ arch::k_rsp ] ) };
+        const auto highest{ highest_in_stack( m_arena, m_first ) };
         id_t       unknown{ k_none };
 
         if ( !rsp || !highest || *highest <= *rsp )
             return std::unexpected( k_none );
 
         for ( std::size_t r{ }; r < arch::k_gpr_count; ++r ) {
-            const auto to{ in_stack( now.m_gpr[ r ] ) };
+            const auto to{ in_stack( m_arena, now.m_gpr[ r ] ) };
 
-            if ( r == arch::k_rsp || in_stack( m_first.m_gpr[ r ] ) != highest || !to || *to > *highest )
+            if ( r == arch::k_rsp || in_stack( m_arena, m_first.m_gpr[ r ] ) != highest || !to || *to > *highest )
                 continue;
 
             auto out{ call_from( now, *highest, to->value( ) - highest->value( ) ) };
@@ -158,7 +204,7 @@ namespace devmp::devirt::recovery::blocks {
 
     std::set< location_t > c_vm_entry::others_below(
         const state_t& now, const binary::c_address from, const std::uint64_t by ) {
-        const auto             rsp{ *in_stack( m_first.m_gpr[ arch::k_rsp ] ) };
+        const auto             rsp{ *in_stack( m_arena, m_first.m_gpr[ arch::k_rsp ] ) };
         const auto&            cells{ m_first.m_stack.cells( ) };
         std::set< location_t > out{ };
 
@@ -179,8 +225,8 @@ namespace devmp::devirt::recovery::blocks {
 
     std::expected< c_vm_entry::call_t, id_t > c_vm_entry::call_from(
         const state_t& now, const binary::c_address from, const std::uint64_t by ) {
-        const auto rsp{ in_stack( m_first.m_gpr[ arch::k_rsp ] ) };
-        const auto rsp_now{ in_stack( now.m_gpr[ arch::k_rsp ] ) };
+        const auto rsp{ in_stack( m_arena, m_first.m_gpr[ arch::k_rsp ] ) };
+        const auto rsp_now{ in_stack( m_arena, now.m_gpr[ arch::k_rsp ] ) };
 
         if ( !rsp || !rsp_now )
             return std::unexpected( k_none );
@@ -238,7 +284,7 @@ namespace devmp::devirt::recovery::blocks {
     }
 
     std::optional< emulation::inner_entry_t > c_vm_entry::inner( ) const {
-        const auto from{ in_stack( m_first.m_gpr[ m_base ] ) };
+        const auto from{ in_stack( m_arena, m_first.m_gpr[ m_base ] ) };
 
         if ( m_base == arch::k_rsp || !from )
             return std::nullopt;
@@ -251,11 +297,11 @@ namespace devmp::devirt::recovery::blocks {
         for ( std::size_t r{ }; r < arch::k_gpr_count; ++r )
             if ( const auto& n{ m_arena.at( m_first.m_gpr[ r ] ) };
                  n.m_kind == e_kind::constant
-                 && !in_stack( m_first.m_gpr[ r ] )
+                 && !in_stack( m_arena, m_first.m_gpr[ r ] )
                  && !m_idle.contains( { location_t::e_where::gpr, r, k_word } ) )
                 out.m_registers.emplace_back( r, n.m_value );
 
-        out.m_depth = *from - in_stack( m_first.m_gpr[ arch::k_rsp ] ).value_or( *from );
+        out.m_depth = *from - in_stack( m_arena, m_first.m_gpr[ arch::k_rsp ] ).value_or( *from );
 
         for ( std::uint64_t down{ k_word }; down < out.m_depth + k_word; down += k_word )
             if ( holds_something( *from - down ) )
@@ -288,6 +334,69 @@ namespace devmp::devirt::recovery::blocks {
         return m_idle.size( ) == size;
     }
 
+    bool only_looks( const std::span< const model::effect_t > effects ) {
+        return std::ranges::all_of( effects, &model::effect_t::m_of_thread );
+    }
+
+    namespace {
+
+        /// @brief runs the instruction at which @p machine is. false if there is more than one way to go on, or none
+        [[nodiscard]] bool goes_on( c_static_machine& machine ) {
+            const auto* const dec{ machine.fetch( ) };
+
+            if ( dec == nullptr || machine.undecided( *dec ) )
+                return false;
+
+            machine.step( *dec );
+
+            return machine.error( ).empty( ) && !machine.returned( ) && machine.ended_by( ) == arch::e_trap::none;
+        }
+
+        /// @brief whether the VM has gone to another block of bytecode, from @p before to @p now. within a block it
+        ///        reads a few bytes at a time
+        [[nodiscard]] bool is_other_block( const binary::c_address before, const binary::c_address now ) noexcept {
+            return std::max( before, now ) - std::min( before, now ) > 2UZ * k_word;
+        }
+
+        /// @brief follows the bytecode from @p first, where it begins, for as long as there is one way and the program
+        ///        does nothing. gives the beginning of the last block for which the VM has the registers of the caller
+        ///        where it was entered with them, untouched
+        /// @param effects of @p machine
+        [[nodiscard]] state_t last_untouched(
+            c_static_machine& machine, const std::vector< model::effect_t >& effects, state_t first ) {
+            constexpr std::size_t k_max_steps{ 200'000 };
+
+            auto& arena{ machine.arena( ) };
+
+            const auto registers_at{ highest_in_stack( arena, first ).value_or( c_emulator::k_entry_rsp ) };
+            auto       bytecode{ first.m_bytecode };
+            auto       is_begun{ true }; ///< the block has done something already
+            auto       out{ std::move( first ) };
+
+            for ( std::size_t k{ }; k < k_max_steps && only_looks( effects ) && goes_on( machine ); ++k ) {
+                if ( !machine.jumped( ) )
+                    continue;
+
+                auto now{ machine.state( ) };
+
+                if ( is_other_block( std::exchange( bytecode, now.m_bytecode ), now.m_bytecode ) )
+                    is_begun = false;
+
+                if ( !is_begun
+                     && highest_in_stack( arena, now ) == registers_at
+                     && has_registers_on_stack( arena, now, registers_at )
+                     && !has_computed_on_stack( machine, now, registers_at )
+                     && now.m_xmm == out.m_xmm ) {
+                    is_begun = true;
+                    out      = std::move( now );
+                }
+            }
+
+            return out;
+        }
+
+    } // namespace
+
     std::optional< path_to_vm_t > path_to_vm( c_static_machine& machine, const binary::c_address function ) {
         constexpr std::size_t k_max_passed{ 20'000 };
 
@@ -296,25 +405,19 @@ namespace devmp::devirt::recovery::blocks {
 
         machine.resume( machine.entered( function ), effects );
 
-        while ( out.m_passed.size( ) < k_max_passed ) {
-            if ( !machine.error( ).empty( ) || machine.returned( ) || machine.ended_by( ) != arch::e_trap::none )
+        while ( !machine.jumped( ) || machine.bytecode( ) == binary::c_address{ } ) {
+            if ( out.m_passed.size( ) >= k_max_passed || !goes_on( machine ) )
                 return std::nullopt;
 
-            if ( machine.jumped( ) && machine.bytecode( ) != binary::c_address{ } ) {
-                out.m_state = machine.state( );
-                return out;
-            }
-
-            const auto* const dec{ machine.fetch( ) };
-
-            if ( dec == nullptr || machine.undecided( *dec ) )
-                return std::nullopt;
-
-            machine.step( *dec );
             out.m_passed.push_back( machine.rip( ) );
         }
 
-        return std::nullopt;
+        out.m_state = machine.state( );
+
+        if ( machine.image( ).loader( ) != nullptr )
+            out.m_state = last_untouched( machine, effects, std::move( out.m_state ) );
+
+        return out;
     }
 
     std::vector< emulation::inner_entry_t > moved(

@@ -21,8 +21,16 @@ namespace devmp::devirt::vmprotect {
     [[nodiscard]] bool is_protector_code( const binary::pe::section_t& s );
     [[nodiscard]] bool is_protector_code( const emulation::c_program& image, binary::c_rva at );
 
+    /// @brief whether @p s is one of the protector's, which come last and start with one for code
+    [[nodiscard]] bool is_of_protector( const emulation::c_program& image, const binary::pe::section_t& s );
+
+    /// @brief whether @p s is @p vm, or has the loader if the program has one. that one has code of the VM too, and
+    ///        what looks like an address of the program in there is none
+    [[nodiscard]] bool is_vm_or_loader(
+        const emulation::c_program& image, const binary::pe::section_t& vm, const binary::pe::section_t& s );
+
     /// @brief whether @p s holds variables of the program. a section with an unusual name does if it comes before the
-    ///        protector's, which start with one for code
+    ///        protector's
     [[nodiscard]] bool holds_variables( const emulation::c_program& image, const binary::pe::section_t& s );
 
     /// @brief the section that most likely has the VM and its bytecode, null if none qualifies

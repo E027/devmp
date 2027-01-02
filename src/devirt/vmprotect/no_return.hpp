@@ -15,7 +15,7 @@ namespace devmp::devirt::vmprotect {
     /// @brief names the functions that the program's own code calls, imported ones included, as emulation::name_of does
     class c_called_names {
     public:
-        explicit c_called_names( const emulation::c_program& image );
+        explicit c_called_names( const emulation::c_program& image ) : m_image{ image } {}
 
         /// @brief what the call @p i goes to, none if it goes through any pointer but an import. @p next is the address
         ///        behind it
@@ -29,8 +29,7 @@ namespace devmp::devirt::vmprotect {
         [[nodiscard]] std::optional< std::string > jumps_to( binary::c_rva at ) const;
 
     private:
-        const emulation::c_program&            m_image;
-        std::map< binary::c_rva, std::string > m_imports{ }; ///< by the slot
+        const emulation::c_program& m_image;
     };
 
     /// @brief the functions of a program, imported ones included, that never come back

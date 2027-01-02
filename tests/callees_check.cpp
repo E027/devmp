@@ -31,6 +31,11 @@ namespace devmp::tests {
 
         constexpr std::uint32_t k_report{ k_text + 0x40 }; ///< one that writes rax
         constexpr std::uint32_t k_quiet{ k_text + 0x50 };  ///< and one that does not
+        constexpr std::uint32_t k_asked{ k_text + 0x60 };  ///< one that writes rax, for k_report to call
+
+        // pointers to k_report
+        constexpr std::uint32_t k_constant{ k_imports + 0x800 };
+        constexpr std::uint32_t k_variable{ k_data + 0x800 };
 
         /// @brief unwind data with one step in the prologue (UNWIND_CODE), and the flags
         struct prologue_t {
@@ -250,19 +255,27 @@ namespace devmp::tests {
         }
 
         /// @brief whether @p code, at the start of the text, is a function the VM calls; @p listed: the function in the
-        ///        exception table. a jump to k_report listed there is one to another function
-        [[nodiscard]] bool is_called( const bytes_t& code, const std::uint32_t listed = k_report ) {
+        ///        exception table. a jump to k_report listed there is one to another function; @p report: its code
+        [[nodiscard]] bool is_called(
+            const bytes_t&      code,
+            const std::uint32_t listed = k_report,
+            const bytes_t&      report = { 0xB8, 0x05, 0x00, 0x00, 0x00, 0xC3 } ) { // mov eax, 5; ret
             auto text{ code };
 
             text.resize( k_report - k_text, 0xCC );
-            text.append_range( bytes_t{ 0xB8, 0x05, 0x00, 0x00, 0x00, 0xC3 } ); // mov eax, 5; ret
+            text.append_range( report );
             text.resize( k_quiet - k_text, 0xCC );
             text.append_range( bytes_t{ 0x89, 0x0A, 0xC3 } ); // mov [ rdx ], ecx; ret
+            text.resize( k_asked - k_text, 0xCC );
+            text.append_range( bytes_t{ 0xB8, 0x05, 0x00, 0x00, 0x00, 0xC3 } );
 
             auto file{ program( text ) };
 
+            put( file, k_constant, k_base + k_report );
+            put( file, k_variable, k_base + k_report );
             put( file, k_table, listed );
-            put( file, k_table + 4, listed + ( listed == k_text ? static_cast< std::uint32_t >( code.size( ) ) : 6U ) );
+            put( file, k_table + 4,
+                 listed + static_cast< std::uint32_t >( listed == k_text ? code.size( ) : report.size( ) ) );
 
             const auto image{ emulation::c_program::load( file ) };
 
@@ -271,6 +284,40 @@ namespace devmp::tests {
             return image
                 && devirt::vmprotect::c_callees{ *image }.is_called(
                     image->address_of( k_function ), { image->address_of( binary::c_rva{ k_vm_code } ) } );
+        }
+
+        /// @brief functions that each call the next one, and the last only writes to memory
+        void check_nested( ) {
+            constexpr unsigned      k_calls{ 6 }; ///< deeper than the search for the arguments goes
+            constexpr std::uint32_t k_size{ 14 };
+
+            bytes_t                                                  text{ };
+            std::vector< std::pair< std::uint32_t, std::uint32_t > > listed{ };
+
+            for ( unsigned i{ }; i < k_calls; ++i ) {
+                const auto next{ k_text + ( i + 1 ) * k_size };
+
+                plain( text, { 0x48, 0x83, 0xEC, 0x28 } ); // sub rsp, 28h
+                to( text, { 0xE8 }, next );
+                plain( text, { 0x48, 0x83, 0xC4, 0x28, 0xC3 } ); // add rsp, 28h; ret
+
+                listed.emplace_back( next - k_size, next );
+            }
+
+            plain( text, { 0x89, 0x0A, 0xC3 } ); // mov [ rdx ], ecx; ret
+
+            auto file{ program( text ) };
+
+            list_functions( file, listed );
+
+            const auto image{ emulation::c_program::load( std::move( file ) ) };
+
+            expect_equal( "the program loads", image ? "" : image.error( ), "" );
+            expect_true(
+                "none of them writes rax, so the caller may count on it",
+                image
+                    && !devirt::vmprotect::c_callees{ *image }.is_called(
+                        image->address_of( k_function ), { image->address_of( binary::c_rva{ k_vm_code } ) } ) );
         }
 
         void check_result( ) {
@@ -282,6 +329,15 @@ namespace devmp::tests {
 
             expect_true( "a check of a cookie keeps rax: its caller counts on it", !is_called( cookie ) );
             expect_true( "with a tail that is its own it uses rax", is_called( cookie, k_other_function ) );
+
+            bytes_t asks_windows{ 0x48, 0x83, 0xEC, 0x28 }; // sub rsp, 28h
+
+            to( asks_windows, { 0xE8 }, k_asked - ( k_report - k_text ) ); // call asked
+            plain( asks_windows, { 0x48, 0x83, 0xC4, 0x28, 0xC3 } );       // add rsp, 28h; ret
+
+            expect_true(
+                "what the report of a wrong cookie calls does not matter",
+                !is_called( cookie, k_report, asks_windows ) );
 
             bytes_t freeing{ };
 
@@ -295,6 +351,7 @@ namespace devmp::tests {
             to( passed_on, { 0x89, 0x0A, 0xE9 }, k_report ); // mov [ rdx ], ecx; jmp report
 
             expect_true( "one whose every path ends in a function with a result", is_called( passed_on ) );
+            expect_true( "or in one that calls such a function", is_called( passed_on, k_report, asks_windows ) );
 
             // if ( ecx ) *rdx = ecx + 1;
             const bytes_t on_some_path{ 0x85, 0xC9, 0x74, 0x05, 0x8D, 0x41, 0x01, 0x89, 0x02, 0xC3 };
@@ -362,6 +419,31 @@ namespace devmp::tests {
 
             expect_true( "one that answers", is_called( { 0x8B, 0xC1, 0xC3 } ) );          // mov eax, ecx; ret
             expect_true( "one that reads rax first", !is_called( { 0x03, 0xC1, 0xC3 } ) ); // add eax, ecx; ret
+
+            const bytes_t passes_on{ 0xFF, 0xE0 }; // jmp rax
+            bytes_t       constant{ };
+            bytes_t       variable{ };
+            bytes_t       reads{ };
+            bytes_t       calls{ 0x48, 0x83, 0xEC, 0x28 };                     // sub rsp, 28h
+            bytes_t       sets_it{ 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0xC1 }; // and mov rax, rcx
+
+            to( constant, { 0xFF, 0x25 }, k_constant ); // jmp [ constant ]
+            to( variable, { 0xFF, 0x25 }, k_variable );
+            to( reads, { 0x48, 0x39, 0x0D }, k_constant ); // cmp [ constant ], rcx
+            plain( reads, { 0x8B, 0xC1, 0xC3 } );          // mov eax, ecx; ret
+
+            for ( auto* const one : { &calls, &sets_it } ) {
+                to( *one, { 0xFF, 0x15 }, k_constant );          // call [ constant ]
+                plain( *one, { 0x48, 0x83, 0xC4, 0x28, 0xC3 } ); // add rsp, 28h; ret
+            }
+
+            expect_true( "one that jumps to where rax says", !is_called( passes_on ) );
+            expect_true( "one that gets to such code by a pointer", !is_called( constant, k_report, passes_on ) );
+            expect_true( "one that gets to a function by it", is_called( constant ) );
+            expect_true( "one that only reads it", is_called( reads, k_report, passes_on ) );
+            expect_true( "a variable may point to any function", is_called( variable, k_report, passes_on ) );
+            expect_true( "one that calls it and leaves rax to its caller", !is_called( calls, k_text, passes_on ) );
+            expect_true( "one that calls it with rax set", is_called( sets_it, k_text, passes_on ) );
         }
 
         /// @brief whether a function whose frame is made by a call of @p helper, which the exception table does not
@@ -430,6 +512,16 @@ namespace devmp::tests {
 
             expect_true( "called where it is, a piece", !is_one( ) );
 
+            put( file, k_call + 1, k_vm_code - k_behind );
+
+            expect_true( "reached from a piece that was called, one too", !is_one( ) );
+
+            put( file, k_call + 1, k_report - k_behind );
+
+            expect_true( "a function, when the call goes to another one", is_one( ) );
+
+            put( file, k_call + 1, k_text - k_behind );
+
             put( file, k_table, k_text );
             put( file, k_table + 4, k_text + static_cast< std::uint32_t >( text.size( ) ) );
 
@@ -459,6 +551,52 @@ namespace devmp::tests {
                 image
                     && !devirt::vmprotect::c_callees{ *image }.is_called(
                         image->address_of( k_function ), { image->address_of( binary::c_rva{ back } ) } ) );
+        }
+
+        /// @brief a function that ends in a jump to a virtual one, in a program where that one has new code again
+        void check_rebuilt( ) {
+            const auto with_tail{ []( const bytes_t& tail ) {
+                bytes_t text{ };
+
+                to( text, { 0x48, 0x3B, 0x0D }, k_data ); // cmp rcx, [ cookie ]
+                plain( text, { 0x75, 0x01, 0xC3 } );      // jne bad; ret
+                to( text, { 0xE9 }, k_report );           // bad: jmp report
+
+                text.resize( k_report - k_text, 0xCC );
+                text.append_range( tail );
+
+                return emulation::c_program::load( program( text ) );
+            } };
+
+            bytes_t virtual_one{ };
+
+            to( virtual_one, { 0xB8, 0x05, 0x00, 0x00, 0x00, 0xE9 }, k_vm_code ); // mov eax, 5; jmp vm
+
+            const auto before{ with_tail( virtual_one ) };
+            const auto after{ with_tail( { 0x89, 0x0A, 0xC3 } ) }; // mov [ rdx ], ecx; ret
+
+            expect_true( "both programs load", before && after );
+
+            if ( !before || !after )
+                return;
+
+            const auto is_called_by{ [ & ]( devirt::vmprotect::c_callees& callees ) {
+                return callees.is_called(
+                    after->address_of( k_function ), { after->address_of( binary::c_rva{ k_vm_code } ) } );
+            } };
+
+            const auto at_tail{ after->address_of( binary::c_rva{ k_report } ) };
+
+            devirt::vmprotect::c_callees old{ *before };
+            devirt::vmprotect::c_callees alone{ *after };
+            devirt::vmprotect::c_callees rebuilt{ *after, &*before };
+
+            expect_true( "the VM hides that it leaves rax alone", is_called_by( old ) );
+            expect_true( "the new code shows it", !is_called_by( alone ) );
+            expect_true( "it is called in both programs or in none", is_called_by( rebuilt ) );
+
+            expect_true( "the new code keeps more", alone.kept_over( at_tail ) != old.kept_over( at_tail ) );
+            expect_true( "what is known of it stays", rebuilt.kept_over( at_tail ) == old.kept_over( at_tail ) );
         }
 
         /// @brief which registers a function reads that its caller gave it, beside its arguments
@@ -831,8 +969,12 @@ namespace devmp::tests {
             };
 
             bytes_t into_vm{ };
+            bytes_t by_a_call{ };
 
             to( into_vm, { 0xE9 }, k_vm_code );
+            to( by_a_call, { 0xE8 }, k_vm_code );
+
+            by_a_call.push_back( 0xC3 );
 
             const std::vector< case_t > cases{
                 { "none on the stack", { 0x8B, 0xC1, 0xC3 }, 4 },                        // mov eax, ecx; ret
@@ -843,6 +985,7 @@ namespace devmp::tests {
                 { "any of them", { 0x8B, 0x44, 0xCC, 0x28, 0xC3 }, std::nullopt }, // mov eax, [ rsp + rcx * 8 + 28h ]
                 { "through a pointer", { 0xFF, 0xE1 }, std::nullopt },             // jmp rcx
                 { "in the VM", into_vm, std::nullopt },
+                { "in the VM, which a call leads into", by_a_call, std::nullopt },
                 // sub rsp, 38h; mov eax, [ rsp + 60h ]; add rsp, 38h; ret
                 { "past a frame", { 0x48, 0x83, 0xEC, 0x38, 0x8B, 0x44, 0x24, 0x60, 0x48, 0x83, 0xC4, 0x38, 0xC3 }, 5 },
                 // sub rsp, 38h; mov eax, [ rsp + rcx * 4 + 20h ]; add rsp, 38h; ret
@@ -896,6 +1039,40 @@ namespace devmp::tests {
                         && devirt::vmprotect::c_callees{ *image }.arguments_of( image->address_of( k_function ) )
                                == taken );
             }
+        }
+
+        /// @brief a call into the middle of a listed function: compiled code has none, the way into the VM does
+        void check_arguments_past_a_piece( ) {
+            constexpr std::uint32_t k_middle{ k_report + 4 };
+
+            // call middle; mov eax, [ rsp + 28h ]; ret
+            bytes_t calls_middle{ };
+
+            to( calls_middle, { 0xE8 }, k_middle );
+            plain( calls_middle, { 0x8B, 0x44, 0x24, 0x28, 0xC3 } );
+
+            // sub rsp, 28h; call function; mov eax, [ rsp + 50h ]; add rsp, 28h; ret
+            bytes_t calls_begin{ 0x48, 0x83, 0xEC, 0x28 };
+
+            to( calls_begin, { 0xE8 }, k_report );
+            plain( calls_begin, { 0x8B, 0x44, 0x24, 0x50, 0x48, 0x83, 0xC4, 0x28, 0xC3 } );
+
+            const auto taken{ []( const bytes_t& first, const std::uint32_t into_vm ) {
+                // ret up to the place that goes on in the VM
+                bytes_t text( into_vm - k_text, 0xC3 );
+
+                to( text, { 0xE8 }, k_vm_code );
+
+                const auto image{ emulation::c_program::load(
+                    two_with_frames( first, { text.begin( ) + ( k_report - k_text ), text.end( ) } ) ) };
+
+                return image ? devirt::vmprotect::c_callees{ *image }.arguments_of( image->address_of( k_function ) )
+                             : std::nullopt;
+            } };
+
+            expect_true( "arguments: a piece that goes into the VM", !taken( calls_middle, k_middle ) );
+            expect_true( "arguments: a piece that comes back", taken( calls_middle, k_middle + 1 ) == 5 );
+            expect_true( "arguments: a virtual function is called", taken( calls_begin, k_report ) == 5 );
         }
 
         /// @brief one entry of the exception table
@@ -1452,6 +1629,24 @@ namespace devmp::tests {
 
             expect_true( "one that does not come back: another function reads rdx", !gives( file ) );
 
+            // it is called again behind the call, and jumps to: mov rcx, rdx; xor edx, edx; ret
+            const auto called_twice{ [ & ]( bytes_t code ) {
+                to( code, { 0xE9 }, k_report );
+
+                auto twice{ two_with_frames( code, { 0x48, 0x8B, 0xCA, 0x33, 0xD2, 0xC3 } ) };
+
+                put( twice, k_behind, std::uint8_t{ 0xE8 } );
+                put( twice, k_behind + 1, k_text - ( k_behind + 5 ) );
+
+                return twice;
+            } };
+
+            // sub rsp, 28h; add rsp, 28h
+            expect_true(
+                "it goes on to a function that takes rdx",
+                gives( called_twice( { 0x48, 0x83, 0xEC, 0x28, 0x48, 0x83, 0xC4, 0x28 } ) ) );
+            expect_true( "it is virtual, and that is a piece of the protector", !gives( called_twice( { } ) ) );
+
             constexpr binary::c_address k_outside{ 0x0000'7FF1'2345'6000 };
 
             const auto outside{ [ & ]( const bytes_t& code, const bool wanted ) {
@@ -1586,10 +1781,12 @@ namespace devmp::tests {
 
     static int run( ) {
         check_result( );
+        check_nested( );
         check_helpers( );
         check_pieces( );
         check_piece_from_a_body( );
         check_taken( );
+        check_rebuilt( );
         check_entry( );
         check_jumped_to( );
         check_end_of_unlisted( );
@@ -1598,6 +1795,7 @@ namespace devmp::tests {
         check_goes_on( );
         check_return_address( );
         check_arguments( );
+        check_arguments_past_a_piece( );
         check_kept( );
         check_gives_second( );
         check_unread( );

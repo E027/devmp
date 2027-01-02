@@ -11,4 +11,7 @@ namespace devmp::binary::windows {
     inline constexpr std::uint64_t k_teb_thread_variables{ 0x58 }; ///< pointers to this thread's copies, one per image
     inline constexpr std::uint64_t k_teb_peb{ 0x60 };
 
+    /// offset in the PEB: the build number of windows, 16 bits
+    inline constexpr std::uint64_t k_peb_build{ 0x120 };
+
 } // namespace devmp::binary::windows

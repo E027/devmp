@@ -325,6 +325,7 @@ namespace devmp::tests {
         }
 
         constexpr std::uint32_t k_part{ k_text + 0x200 };
+        constexpr std::uint32_t k_neighbour{ k_text + 0x100 };
 
         /// @brief a function run through as a part of the one that calls it: its handler would be lost. where the
         ///        protector took the code of the caller away both are pieces of its own
@@ -494,8 +495,106 @@ namespace devmp::tests {
             return shown( { 0x48, 0x8D, 0x4A, 0x20 }, k_rcx_there );
         }
 
+        /// @brief @p file, whose function first writes six bytes of its return address again, as they are
+        [[nodiscard]] bytes_t with_return_written( bytes_t file ) {
+            // mov rax, [ rsp - 2 ]; mov [ rsp - 2 ], rax
+            bytes_t code{ 0x48, 0x8B, 0x44, 0x24, 0xFE, 0x48, 0x89, 0x44, 0x24, 0xFE };
+
+            to( code, { 0xE9 }, k_vm_code );
+            std::ranges::copy( code, file.begin( ) + k_text );
+
+            return file;
+        }
+
+        /// @brief a function that reads memory in the VM, behind its call. for an exception there the VM keeps @p place
+        /// @param neighbour the code of another function, at k_neighbour
+        [[nodiscard]] bytes_t reading_at( const std::uint32_t place, const bytes_t& neighbour ) {
+            constexpr std::uint32_t k_machine{ k_vm_code + 0x100 };
+            constexpr std::uint32_t k_of_machine{ k_vm_code + 0x180 }; ///< the protector's handler
+            constexpr std::uint32_t k_machine_unwind{ k_table + 0x160 };
+            constexpr std::uint32_t k_no_unwind{ k_table + 0x100 };
+
+            auto file{ destroying( destructor_that_writes( ) ) };
+
+            // also for an exception that an instruction raises
+            for ( const auto tables : { k_handler_data, k_vm_handler_data } )
+                put( file, tables + k_flags, std::uint32_t{ } );
+
+            bytes_t on( k_after_call, 0 );
+
+            to( on, { 0xE9 }, k_machine - ( k_vm_code - k_text ) );
+            std::ranges::copy(
+                on | std::views::drop( k_after_call ), file.begin( ) + k_vm_code + std::ptrdiff_t{ k_after_call } );
+
+            bytes_t    machine{ };
+            const auto names{
+                [ &machine ]( const std::initializer_list< std::uint8_t > instruction, const std::uint32_t rva ) {
+                    machine.append_range( instruction );
+                    machine.append_range( bytes_t( 4 ) );
+
+                    put( machine, machine.size( ) - 4,
+                         rva - ( k_machine + static_cast< std::uint32_t >( machine.size( ) ) ) );
+                } };
+
+            plain( machine, { 0x48, 0x83, 0xEC, 0x40 } );                                     // sub rsp, 40h
+            names( { 0x48, 0x8D, 0x05 }, place );                                             // lea rax, [ place ]
+            plain( machine, { 0x48, 0x89, 0x44, 0x24, 0x10, 0x48, 0x8D, 0x44, 0x24, 0x40 } ); // mov [ rsp + 10h ], rax;
+                                                                                              // lea rax, [ rsp + 40h ]
+            plain( machine, { 0x48, 0x89, 0x44, 0x24, 0x18 } );                               // mov [ rsp + 18h ], rax
+            names( { 0x48, 0x8B, 0x05 }, k_pointer );                                         // mov rax, [ pointer ]
+            plain( machine, { 0x8B, 0x00, 0x48, 0x83, 0xC4, 0x68, 0xC3 } ); // mov eax, [ rax ]; add rsp, 68h; ret
+
+            std::ranges::copy( machine, file.begin( ) + k_machine );
+            std::ranges::copy( neighbour, file.begin( ) + k_neighbour );
+
+            // mov rax, [ rdx + 10h ]; mov rcx, [ rdx + 18h ]; mov [ rcx - 8 ], rax; mov eax, 1; ret
+            std::ranges::copy(
+                bytes_t{ 0x48, 0x8B, 0x42, 0x10, 0x48, 0x8B, 0x4A, 0x18, 0x48, 0x89, 0x41, 0xF8, 0xB8, 0x01, 0x00, 0x00,
+                         0x00, 0xC3 },
+                file.begin( ) + k_of_machine );
+
+            // that frame, and the handler
+            std::ranges::copy( bytes_t{ 0x09, 4, 1, 0, 4, 0x72, 0, 0 }, file.begin( ) + k_machine_unwind );
+            put( file, k_machine_unwind + 8, k_of_machine );
+
+            for ( auto        at{ k_table };
+                  const auto& entry : { std::array{ k_text, k_text + 0x20, k_unwind },
+                                        std::array{ k_neighbour, k_neighbour + 5, k_no_unwind },
+                                        std::array{ k_other_function, k_other_function + 1, k_no_unwind },
+                                        std::array{ k_vm_code, k_vm_code + k_vm_size, k_vm_unwind },
+                                        std::array{ k_machine, k_machine + 0x40, k_machine_unwind } } ) {
+                put( file, at, entry );
+
+                at += sizeof( entry );
+            }
+
+            put( file, k_exception_directory + 4, std::uint32_t{ 60 } );
+
+            return file;
+        }
+
+        /// @brief behind a call the VM says that it is in another function. if that one is virtual too, the call does
+        ///        not return
+        void check_in_another( ) {
+            bytes_t virtual_one{ };
+
+            to( virtual_one, { 0xE9 }, k_vm_code - ( k_neighbour - k_text ) );
+
+            const bytes_t returns{ 0xC3 };
+
+            expect_equal( "in its own code", not_lifted( reading_at( k_text + 5, returns ) ), "" );
+            expect_equal( "in that of a virtual one", not_lifted( reading_at( k_neighbour + 3, virtual_one ) ), "" );
+            expect_true(
+                "in that of one that is not",
+                not_lifted( reading_at( k_neighbour + 3, returns ) ).contains( "it is not known where it is" ) );
+        }
+
         /// @brief the new code does what the destructor does, for an exception out of the same call
         void check_destroying( ) {
+            expect_equal(
+                "a return address written in pieces: native",
+                made_native( with_return_written( destroying( destructor_that_writes( ) ) ) ).m_why, "" );
+
             for ( const auto by_fourth : { false, true } ) {
                 const auto* const name{ by_fourth ? "fourth" : "third" };
 
@@ -1721,9 +1820,10 @@ namespace devmp::tests {
                     handlers.push_back( what->m_handler );
 
             run.m_input.m_given.m_no_return.m_call = 2;
+            run.m_input.m_given.m_seconds          = { 1 };
 
             expect_true( "other calls are made after it", std::ranges::all_of( thrown( ), []( const auto& input ) {
-                             return input.m_given.m_no_return.m_call == 0;
+                             return input.m_given.m_no_return.m_call == 0 && input.m_given.m_seconds.empty( );
                          } ) );
 
             // each with two objects; the first call is in no try block
@@ -1757,6 +1857,32 @@ namespace devmp::tests {
             expect_true(
                 "out of what is no code of the program",
                 ends_through( { emulation::lent_function( 0 ), two_blocks } ) == 0 );
+        }
+
+        /// @brief which functions around a call may become a part of another one without their handlers
+        void check_handling_part( ) {
+            const auto                 image{ emulation::c_program::load( catching( k_of_a_local ) ) };
+            devirt::judge::known_run_t run{ };
+
+            if ( !image )
+                return;
+
+            const auto no_block{ image->address_of( binary::c_rva{ k_vm_code + 4 } ) };
+            const auto two_blocks{ image->address_of( binary::c_rva{ k_vm_code + k_after_call } ) };
+
+            const auto found{ [ & ]( std::vector< binary::c_address > callers ) {
+                run.m_seen.m_calls.assign( 1, { .m_callers = std::move( callers ) } );
+
+                return devirt::judge::handling_part( *image, std::span{ &run, 1 } );
+            } };
+
+            expect_true( "no part has a handler", !found( { no_block, no_block } ) );
+            expect_true( "one has", found( { no_block, two_blocks, no_block } ) == two_blocks );
+            expect_true( "only the function itself has", !found( { no_block, two_blocks } ) );
+            expect_true(
+                "a part that is no code of the program",
+                found( { emulation::lent_function( 0 ), no_block } ) == emulation::lent_function( 0 ) );
+            expect_true( "the callers are not known", !found( { } ) );
         }
 
         /// @brief the same out of what a noexcept function calls: one end, the program's
@@ -1881,9 +2007,11 @@ namespace devmp::tests {
         check_whose_handler( );
         check_no_place( );
         check_throws( );
+        check_handling_part( );
         check_throws_in_noexcept( );
         check_through_another( );
         check_never_destroyed( );
+        check_in_another( );
         check_catching_raised( );
         check_two_handlers( );
         check_calling_handler_in_noexcept( );

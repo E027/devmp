@@ -234,7 +234,7 @@ namespace devmp::devirt::vmprotect {
         return false;
     }
 
-    std::vector< binary::c_rva > c_callers::after( const arch::x64::instruction_t& i, const binary::c_rva at ) {
+    std::vector< binary::c_rva > c_callers::after( const arch::x64::instruction_t& i, const binary::c_rva at ) const {
         const auto                   next{ at + i.m_length };
         std::vector< binary::c_rva > out{ };
 
@@ -242,7 +242,7 @@ namespace devmp::devirt::vmprotect {
             out.push_back( next );
 
         if ( i.m_flow == e_control_flow::unconditional_branch || i.m_flow == e_control_flow::conditional_branch )
-            if ( const auto to{ target_of( i, next ) } )
+            if ( const auto to{ target_of( i, next ) }; to && !is_between_pieces( m_image, at, *to ) )
                 out.push_back( *to );
 
         return out;

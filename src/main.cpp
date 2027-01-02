@@ -120,23 +120,37 @@ namespace {
         return all != 0 ? std::format( " through {} of its {} instructions", reached, all ) : std::string{ };
     }
 
-    /// @brief prints one line for a finished function. everything else goes to @p log
-    void report( devmp::diagnostics::c_output& log, const devmp::devirt::function_report_t& f ) {
+    /// @brief whether @p f is most likely a piece of the protector. it can leave more than a hundred of them where the
+    ///        import table was
+    [[nodiscard]] bool is_piece( const devmp::devirt::function_report_t& f ) {
+        return !f.m_callable && !f.m_listed;
+    }
+
+    /// @brief what is printed for a finished function
+    [[nodiscard]] std::string line_of( const devmp::devirt::function_report_t& f ) {
         const auto why{ devmp::diagnostics::brief( f.m_why ) };
 
         if ( !f.m_callable )
-            std::println(
+            return std::format(
                 "  {:#07x}  enters the VM, but is no function to replace (a piece of another, or code that runs only "
                 "inside the program): {}",
                 f.m_rva, why );
-        else if ( f.m_native )
-            std::println(
-                "  {:#07x}  native{}, {} bytes, checked on {} calls{} ({:.0f} s){}{}", f.m_rva,
-                f.m_partial ? " in part" : "", f.m_code_size, f.m_judged, reach_of( f ), f.m_seconds,
-                f.m_partial ? "; the rest is virtual: " + why : "",
-                f.m_falls_back && !f.m_partial ? "; an answer it does not know is the VM's" : "" );
-        else
-            std::println( "  {:#07x}  stays virtual: {} ({:.0f} s)", f.m_rva, why, f.m_seconds );
+
+        if ( !f.m_native )
+            return std::format( "  {:#07x}  stays virtual: {} ({:.0f} s)", f.m_rva, why, f.m_seconds );
+
+        return std::format(
+            "  {:#07x}  native{}, {} bytes, checked on {} calls{} ({:.0f} s){}{}", f.m_rva,
+            f.m_partial ? " in part" : "", f.m_code_size, f.m_judged, reach_of( f ), f.m_seconds,
+            f.m_partial ? "; the rest is virtual: " + why : "",
+            f.m_falls_back && !f.m_partial ? "; an answer it does not know is the VM's" : "" );
+    }
+
+    /// @brief puts all about a finished function into @p log
+    /// @param is_told whether to print a line as well
+    void report( devmp::diagnostics::c_output& log, const devmp::devirt::function_report_t& f, const bool is_told ) {
+        if ( is_told )
+            std::println( "{}", line_of( f ) );
 
         const auto heading{ std::format( "{:#07x}", f.m_rva ) };
 
@@ -255,16 +269,26 @@ namespace {
 
         std::println( "{}: looking for virtualized functions", a.m_in.filename( ).string( ) );
         const auto t0{ std::chrono::steady_clock::now( ) };
-        const auto result{ devmp::devirt::devirtualize(
-            *parsed, *image, a.m_options, [ & ]( const devmp::devirt::function_report_t& f ) { report( log, f ); } ) };
+        auto       options{ a.m_options };
+
+        options.m_program = absolute( a.m_in );
+
+        const auto result{
+            devmp::devirt::devirtualize( *parsed, *image, options, [ & ]( const devmp::devirt::function_report_t& f ) {
+                report( log, f, !options.m_only.empty( ) || !is_piece( f ) );
+            } ) };
 
         if ( !result ) {
             devmp::diagnostics::c_journal failed{ };
 
-            failed.error( "{}", result.error( ) );
+            // the console gets its first line, when the program ends
+            failed.info( "stopped: {}", result.error( ) );
             log.write( "file", failed );
 
-            return std::unexpected( result.error( ) );
+            return std::unexpected(
+                std::format(
+                    "{}: {}", a.m_in.filename( ).string( ),
+                    result.error( ).substr( 0, result.error( ).find( '\n' ) ) ) );
         }
 
         log.write( "rebuild", result->m_log );
@@ -279,6 +303,13 @@ namespace {
 
         if ( !file )
             return std::unexpected( std::format( "cannot write {}", a.m_out.string( ) ) );
+
+        if ( result->m_references != 0 )
+            std::println( "{} hidden uses of imported functions are ordinary again", result->m_references );
+
+        if ( const auto pieces{ std::ranges::count_if( result->m_functions, is_piece ) };
+             pieces != 0 && options.m_only.empty( ) )
+            std::println( "{} more places enter the VM, but are no functions of the program: see the log", pieces );
 
         std::println( "the code in the file gives the protected functions' answers on {} call(s)", result->m_compared );
 

@@ -13,36 +13,33 @@ namespace devmp::devirt::judge {
         const auto              by{ to - from };
         const binary::c_address at{ from };
 
-        if ( const auto inner{ inner_with( at ) } ) {
-            const auto [ it, added ]{ m_inner.try_emplace( *inner, by ) };
+        if ( !m_possible.empty( ) && !std::ranges::contains( m_possible, by ) )
+            return false;
 
-            if ( added )
-                m_all.push_back( by );
+        const auto inner{ inner_with( at ) };
 
-            return it->second == by;
-        }
-
-        if ( is_of_caller( at ) ) {
+        if ( !inner && is_of_caller( at ) ) {
             if ( by == m_stack_moved && !std::exchange( m_gives_arguments, true ) )
                 m_all.push_back( by );
 
             return by == m_stack_moved;
         }
 
-        const auto is_known{ std::ranges::contains( m_outer, by ) };
+        auto&      frame{ m_frames[ inner ] };
+        const auto is_known{ std::ranges::contains( frame.m_seen, by ) };
 
-        if ( !is_known && m_outer.size( ) == ( m_memory ? 2U : 1U ) )
+        if ( !is_known && frame.m_seen.size( ) == ( memory_with( at ) != nullptr ? 2U : 1U ) )
             return false;
 
         if ( const auto part{ part_of( at ) }; part != nullptr ) {
-            if ( this->*part && this->*part != by )
+            if ( frame.*part && frame.*part != by )
                 return false;
 
-            this->*part = by;
+            frame.*part = by;
         }
 
         if ( !is_known ) {
-            m_outer.push_back( by );
+            frame.m_seen.push_back( by );
             m_all.push_back( by );
         }
 
@@ -50,20 +47,21 @@ namespace devmp::devirt::judge {
     }
 
     std::vector< std::uint64_t > c_moved_frame::distances_of( const binary::c_address at ) const {
-        if ( const auto inner{ inner_with( at ) } ) {
-            const auto by{ m_inner.find( *inner ) };
+        const auto inner{ inner_with( at ) };
 
-            return by != m_inner.end( ) ? std::vector{ by->second } : std::vector< std::uint64_t >{ };
-        }
-
-        if ( is_of_caller( at ) )
+        if ( !inner && is_of_caller( at ) )
             return { m_stack_moved };
 
+        const auto frame{ m_frames.find( inner ) };
+
+        if ( frame == m_frames.end( ) )
+            return { };
+
         if ( const auto part{ part_of( at ) }; part != nullptr )
-            if ( const auto by{ this->*part } )
+            if ( const auto by{ frame->second.*part } )
                 return { *by };
 
-        return m_outer;
+        return frame->second.m_seen;
     }
 
     bool c_moved_frame::is_its_own( const std::uint64_t address ) const {
@@ -73,25 +71,37 @@ namespace devmp::devirt::judge {
     }
 
     bool c_moved_frame::is_unowned( const frame_word_t& w ) const {
-        if ( const auto inner{ inner_with( w.m_at ) } )
-            return !m_inner.contains( *inner );
+        const auto inner{ inner_with( w.m_at ) };
 
-        if ( is_of_caller( w.m_at ) )
+        if ( !inner && is_of_caller( w.m_at ) )
             return !m_gives_arguments;
 
-        if ( !m_memory )
+        const auto frame{ m_frames.find( inner ) };
+        const auto is_seen{ frame != m_frames.end( ) };
+
+        if ( inner && !is_seen )
+            return true;
+
+        const auto* const memory{ memory_with( w.m_at ) };
+
+        if ( memory == nullptr )
             return false;
 
-        return w.m_at < m_memory->m_below + m_memory->m_passed ? w.m_fixed : !m_rest;
+        return w.m_at < memory->m_below + memory->m_passed ? w.m_fixed : !is_seen || !frame->second.m_rest;
     }
 
     c_moved_frame::part_t c_moved_frame::part_of( const binary::c_address at ) const {
         constexpr std::uint64_t k_passed{ arch::k_win64.home_slots( ) * k_word };
 
-        if ( m_memory && at < m_memory->m_below + k_passed )
-            return &c_moved_frame::m_taken;
+        const auto* const memory{ memory_with( at ) };
 
-        return m_memory && at <= m_memory->m_below + m_memory->m_passed ? nullptr : &c_moved_frame::m_rest;
+        if ( memory == nullptr )
+            return nullptr;
+
+        if ( at < memory->m_below + k_passed )
+            return &distances_t::m_taken;
+
+        return at <= memory->m_below + memory->m_passed ? nullptr : &distances_t::m_rest;
     }
 
     std::optional< c_moved_frame::inner_t > c_moved_frame::inner_with( const binary::c_address at ) const {

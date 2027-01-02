@@ -301,7 +301,7 @@ namespace devmp::devirt::codegen {
                 const auto it{ m_symbols.find( n.m_symbol ) };
 
                 if ( it == m_symbols.end( ) )
-                    return missing( bits, std::format( "it reads {}, which has no value", n.m_symbol ) );
+                    return m_reads == e_reads::process ? m_code.unset( n.m_symbol, bits ) : missing( bits, n.m_symbol );
 
                 return { m_code.as( it->second, bits ), bits, it->second.m_valid };
             }

@@ -37,8 +37,8 @@ namespace devmp::tests {
         public:
             /// @param with_upper it has whole ymm registers
             explicit c_register_machine( symbolic::c_arena& arena, const bool with_upper = false )
-                : m_arena{ arena },
-                  m_with_upper{ with_upper } {
+                : m_with_upper{ with_upper },
+                  m_arena{ arena } {
                 for ( std::size_t i{ }; i < 16; ++i )
                     m_registers[ i ] = arena.symbol( arch::k_gpr_names[ i ], 8 );
 

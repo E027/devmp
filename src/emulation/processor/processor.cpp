@@ -27,10 +27,8 @@ namespace devmp::emulation {
         }
 
         int on_rdtsc( uc_engine* const uc, void* const user ) {
-            constexpr std::uint64_t k_start{ 0x0000'1234'5678'0000 };
-
             const auto&         clock{ *static_cast< const tsc_clock_t* >( user ) };
-            const std::uint64_t tsc{ k_start + *clock.m_count * clock.m_cycles };
+            const std::uint64_t tsc{ clock.m_start + *clock.m_count * clock.m_cycles };
             const std::uint64_t low{ tsc & 0xFFFF'FFFF };
             const std::uint64_t high{ tsc >> 32 };
             uc_reg_write( uc, UC_X86_REG_RAX, &low );
@@ -62,6 +60,46 @@ namespace devmp::emulation {
 
         if ( leaf == 1 )
             out[ 2 ] &= ~k_hypervisor_bit;
+
+        return out;
+    }
+
+    std::array< std::uint32_t, 4 > another_cpuid( const std::uint32_t leaf, const std::uint32_t subleaf ) {
+        constexpr std::uint32_t k_hypervisor_bit{ 1U << 31 };
+        constexpr std::uint32_t k_every_x64{ 0x0780'8171 }; // leaf 1, edx: fpu, tsc, msr, pae, cx8, cmov, mmx to sse2
+
+        constexpr std::uint32_t k_optional{ 3U << 26 }; // leaf 0x80000001, edx: pages of 1 GiB, rdtscp
+
+        auto out{ machine_cpuid( leaf, subleaf ) };
+
+        auto& [ a, b, c, d ]{ out };
+
+        switch ( leaf ) {
+            case 0: {
+                constexpr std::array< std::uint32_t, 3 > k_intel{ 0x756E'6547, 0x6C65'746E, 0x4965'6E69 };
+                constexpr std::array< std::uint32_t, 3 > k_amd{ 0x6874'7541, 0x444D'4163, 0x6974'6E65 };
+
+                const auto& name{ b == k_intel.front( ) ? k_amd : k_intel };
+
+                out = { a - 1, name[ 0 ], name[ 1 ], name[ 2 ] };
+                break;
+            }
+            case 1:
+                a ^= 1U << 4;  // the model
+                b ^= 1U << 16; // the number of logical processors
+                c = ~c & ~k_hypervisor_bit;
+                d = ~d | k_every_x64;
+                break;
+
+            case 7: out = { a, ~b, ~c, ~d }; break;
+            case 0x8000'0001:
+                c = ~c;
+                d ^= k_optional;
+                break;
+
+            case 0x8000'0002: std::ranges::reverse( out ); break; // the beginning of its full name
+            default:          break;
+        }
 
         return out;
     }

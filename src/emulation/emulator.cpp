@@ -63,6 +63,17 @@ namespace devmp::emulation {
             return k_bytes;
         }
 
+        /// @brief where @p count imports are bound: functions that return at once. a program that takes one for a
+        ///        variable finds a small number there, and no address
+        [[nodiscard]] std::vector< std::uint8_t > make_stubs( const std::size_t count ) {
+            std::vector< std::uint8_t > out( page_up( count * k_import_stride ) );
+
+            for ( std::size_t at{ }; at < out.size( ); at += k_import_stride )
+                out[ at ] = arch::x64::k_ret;
+
+            return out;
+        }
+
         struct registers_t {
             arch::gprs_t                           m_gprs{ };
             std::array< xmm_t, arch::k_xmm_count > m_xmms{ };
@@ -252,7 +263,9 @@ namespace devmp::emulation {
     }
 
     c_emulator::c_emulator( const c_program& image, const e_call_mode mode )
-        : m_machine{ { .m_mode = can_record( mode ) ? e_mode::record : e_mode::count_instructions } },
+        : m_import_stubs{ make_stubs( image.imports( ).size( ) ) },
+          m_machine{ { .m_mode     = can_record( mode ) ? e_mode::record : e_mode::count_instructions,
+                       .m_computer = image.loader( ) != nullptr ? image.loader( )->m_computer : computer_t{ } } },
           m_recording{ can_record( mode ) },
           m_mode{ mode },
           m_image{ image } {
@@ -263,7 +276,7 @@ namespace devmp::emulation {
             throw std::runtime_error(
                 std::format( "image at 0x{:X} overlaps the emulator's fixed regions", image.base( ) ) );
 
-        require( m_machine.map( image.base( ), image.mapped( ), k_all ), "map the image" );
+        require( m_machine.map( image.base( ), image.running( ), k_all ), "map the image" );
         require( m_machine.map( stack_base( ), stack_size( ), k_data ), "map the stack" );
 
         map_process_memory( );
@@ -273,8 +286,8 @@ namespace devmp::emulation {
         require( m_machine.map_filled( k_return, k_page, arch::x64::k_hlt, k_code ), "map the return page" );
         require( m_machine.map( k_scratch, k_scratch_size, k_data ), "map the scratch page" );
 
-        if ( const auto size{ page_up( image.imports( ).size( ) * k_import_stride ) }; size != 0 )
-            require( m_machine.map_filled( k_stubs, size, arch::x64::k_ret, k_code ), "map the import stubs" );
+        if ( !m_import_stubs.empty( ) )
+            require( m_machine.map( k_stubs, m_import_stubs, k_code ), "map the import stubs" );
 
         require( m_machine.map_filled( k_lent_functions, k_page, arch::x64::k_ret, k_code ), "map the lent functions" );
         require(
@@ -427,8 +440,9 @@ namespace devmp::emulation {
 
         add_changed( m_machine, pages, k_teb, m_thread_block, out );
 
+        // no program can write to the page that windows shares with it. what differs there was given for this call
         for ( const auto& region : m_image.process_memory( ) )
-            if ( region.m_address != k_teb )
+            if ( region.m_address != k_teb && !in_shared_data( region.m_address, 1 ) )
                 add_changed( m_machine, pages, region.m_address, region.m_bytes, out );
 
         return out;
@@ -475,6 +489,7 @@ namespace devmp::emulation {
 
             if ( !in_shared_data( patch.m_address, patch.m_bytes.size( ) )
                  && !is_within( m_image.base( ), m_image.size( ) )
+                 && !is_within( k_stubs, m_import_stubs.size( ) )
                  && !std::ranges::any_of( m_image.process_memory( ), [ & ]( const process_region_t& region ) {
                         return is_within( region.m_address, region.m_bytes.size( ) );
                     } ) )

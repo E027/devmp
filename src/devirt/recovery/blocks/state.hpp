@@ -29,6 +29,19 @@ namespace devmp::devirt::recovery::blocks {
 
     [[nodiscard]] bool is_garbage( std::string_view name ) noexcept;
 
+    /// @brief whether @p e is an address in the stack, or its lower half
+    [[nodiscard]] bool is_stack_address( const symbolic::c_arena& arena, symbolic::id_t e );
+
+    /// @brief garbage for the bytes that are left of @p address, one in the stack, once a narrower value was written
+    ///        over the others, as in mov rax, rsp; mov al, 1. the new code has its frame somewhere else, so it would
+    ///        leave other bytes
+    /// @note always the same symbol for the same address
+    [[nodiscard]] symbolic::id_t rest_of_address( symbolic::c_arena& arena, symbolic::id_t address );
+
+    /// @brief the @p size bytes of @p stack at @p at, see c_memory::load and rest_of_address
+    [[nodiscard]] symbolic::id_t read_stack(
+        symbolic::c_arena& arena, const arch::x64::c_memory& stack, binary::c_address at, std::uint8_t size );
+
     /// @brief whether the symbol @p name was given to the function, so it means the same everywhere in it
     [[nodiscard]] bool is_of_entry( std::string_view name ) noexcept;
 

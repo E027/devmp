@@ -22,6 +22,7 @@ devmp_test( llvm )
 devmp_test( machine )
 devmp_test( pe )
 devmp_test( program )
+devmp_test( restored_imports )
 devmp_test( scope_table )
 devmp_test( vector_results )
 devmp_test( vm_entry )
@@ -40,5 +41,12 @@ target_include_directories( expr_random_check PRIVATE ${CMAKE_SOURCE_DIR}/src )
 target_link_libraries( expr_random_check PRIVATE devmp_warnings )
 target_compile_definitions( expr_random_check PRIVATE _MSVC_STL_HARDENING=1 )
 add_test( NAME expr_random COMMAND expr_random_check )
+
+# a copy of this program stands for one with a manifest
+add_executable( dll_search_check dll_search_check.cpp )
+target_link_libraries( dll_search_check PRIVATE devmp_windows devmp_warnings )
+target_link_options( dll_search_check PRIVATE
+    "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='amd64' publicKeyToken='6595b64144ccf1df' language='*'" )
+add_test( NAME dll_search COMMAND dll_search_check )
 
 target_compile_options( x64_execute_check PRIVATE $<$<CXX_COMPILER_ID:Clang>:-mssse3 -msse4.1> )

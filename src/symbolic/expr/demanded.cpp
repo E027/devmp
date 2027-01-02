@@ -47,6 +47,21 @@ namespace devmp::symbolic {
             return { beside( n.m_b ), beside( n.m_a ), 0 };
         }
 
+        /// @brief whether each of the bits @p bits of the sum or difference @p n comes from only the same bit of its
+        ///        operands
+        [[nodiscard]] bool carries_nothing(
+            const c_arena& arena, c_known_bits& known, const node_t& n, const std::uint64_t bits ) {
+            // an address may have other bits after the move, so it may carry then
+            if ( arena.is_address( arena.at( n.m_a ), bits ) || arena.is_address( arena.at( n.m_b ), bits ) )
+                return false;
+
+            const auto a{ known.of( n.m_a ) };
+            const auto b{ known.of( n.m_b ).maybe_ones( ) };
+
+            // x | 55h has every bit there that is taken away from it
+            return ( b & ( n.m_kind == e_kind::add ? a.maybe_ones( ) : ~a.m_ones ) ) == 0;
+        }
+
     } // namespace
 
     std::array< std::uint64_t, 3 > bits_of_operands(
@@ -62,22 +77,19 @@ namespace devmp::symbolic {
             case e_kind::bit_xor:
             case e_kind::nand:
             case e_kind::nor:     return { bits, bits, 0 };
-            case e_kind::sub:
             case e_kind::mul:     return { up_to( bits ), up_to( bits ), 0 };
             case e_kind::extract: return { bits, 0, 0 };
             case e_kind::select:  return { all_of( a ), bits, bits };
 
-            case e_kind::add: {
+            case e_kind::add:
+            case e_kind::sub: {
                 const auto lower{ up_to( bits ) };
-                const auto is_address{ [ & ]( const id_t e ) { return arena.is_address( arena.at( e ), lower ); } };
 
-                // an address may have other bits after the move, so it may carry then
-                const auto may_carry{ is_address( a )
-                                      || is_address( b )
-                                      || ( known.of( a ).maybe_ones( ) & known.of( b ).maybe_ones( ) ) != 0 };
+                if ( lower == bits || !carries_nothing( arena, known, n, lower ) )
+                    return { lower, lower, 0 };
 
-                return lower == bits || may_carry ? std::array{ lower, lower, std::uint64_t{ } }
-                                                  : bits_let_through( arena, e_kind::bit_or, n, bits );
+                return n.m_kind == e_kind::add ? bits_let_through( arena, e_kind::bit_or, n, bits )
+                                               : std::array{ bits, bits, std::uint64_t{ } };
             }
 
             case e_kind::shl:
@@ -206,11 +218,21 @@ namespace devmp::symbolic {
         if ( is_shift_by_constant( m_arena, n ) )
             return shifted( n, of[ 0 ], bits );
 
-        // only then does a sum ask for no lower bits
-        const auto carries_nothing{ n.m_kind == e_kind::add && asked[ 0 ] != up_to( bits ) };
-        const auto out{ n.m_kind == e_kind::bit_and || n.m_kind == e_kind::bit_or || carries_nothing
-                            ? masked( n, of, bits )
-                            : m_arena.with_operands( n, of ) };
+        auto as{ n };
+
+        // only a sum that carries nothing asks for no lower bits
+        if ( const auto is_bit_by_bit{ asked[ 0 ] != up_to( bits ) }; is_bit_by_bit && n.m_kind == e_kind::add ) {
+            as.m_kind = e_kind::bit_or;
+        }
+        else if ( is_bit_by_bit && n.m_kind == e_kind::sub ) {
+            as.m_kind = e_kind::bit_xor;
+
+            // what is taken from is often a number then, and pieces_in looks for one in the second operand
+            std::swap( of[ 0 ], of[ 1 ] );
+        }
+
+        const auto out{ as.m_kind == e_kind::bit_and || as.m_kind == e_kind::bit_or ? masked( as, of, bits )
+                                                                                    : m_arena.with_operands( as, of ) };
 
         return m_arena.extract( out, n.m_width );
     }
@@ -222,11 +244,7 @@ namespace devmp::symbolic {
                 if ( const auto kept{ m_arena.constant_of( mask ) }; kept && ( bits & ~*kept ) == 0 )
                     return rest;
 
-        auto as{ n };
-
-        as.m_kind = n.m_kind == e_kind::bit_and ? e_kind::bit_and : e_kind::bit_or;
-
-        return m_arena.with_operands( as, of );
+        return m_arena.with_operands( n, of );
     }
 
     id_t c_demanded::shifted( const node_t& n, const id_t moved, const std::uint64_t bits ) {

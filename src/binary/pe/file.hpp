@@ -27,13 +27,16 @@ namespace devmp::binary::pe {
 
     /// @brief indices of the data directories used here
     enum class e_directory : std::uint8_t {
-        exports     = 0,
-        imports     = 1,
-        exceptions  = 3,
-        signature   = 4, ///< an offset in the file, not an rva
-        relocations = 5,
-        tls         = 9, ///< thread-local storage
-        load_config = 10,
+        exports         = 0,
+        imports         = 1,
+        exceptions      = 3,
+        signature       = 4, ///< an offset in the file, not an rva
+        relocations     = 5,
+        debug           = 6,
+        tls             = 9, ///< thread-local storage
+        load_config     = 10,
+        slots           = 12, ///< the import address table: what the loader makes writable to fill it
+        delayed_imports = 13, ///< those the program looks up itself when it first needs them
     };
 
     /// @brief larger than any real image: a broken SizeOfImage must not allocate everything

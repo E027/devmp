@@ -64,6 +64,7 @@ namespace devmp::devirt::vmprotect {
                 binary::c_rva        m_to{ };
                 arch::c_register_set m_unwritten{ }; ///< see c_walk::scenario_t
                 c_upper_halves       m_halves{ };
+                bool                 m_own{ }; ///< not made by a function that this one ends in a jump to
             };
 
             arch::c_register_set  m_taken{ };
@@ -80,6 +81,10 @@ namespace devmp::devirt::vmprotect {
             bool m_moves_mode{ };
 
             bool m_leaves_result{ }; ///< its own code comes back and never writes rax
+
+            /// it does so without a jump to another function. what it jumps to on other ways may change rax: a failed
+            /// check of the stack cookie goes on to a report, which calls more
+            bool m_comes_back_itself{ };
         };
 
         [[nodiscard]] const body_t& body_of( binary::c_rva at );
@@ -94,8 +99,7 @@ namespace devmp::devirt::vmprotect {
         [[nodiscard]] static arch::c_register_set taken_by( const body_t& body, const taken_t& callees );
 
         /// @brief whether rax passes the function at @p at and everything it calls untouched
-        /// @param known has an entry for all of these
-        [[nodiscard]] bool leaves_result( binary::c_rva at, const taken_t& known );
+        [[nodiscard]] bool leaves_result( binary::c_rva at );
 
         /// @brief the function at @p at and those it calls, a few levels deep, all without registers yet
         [[nodiscard]] taken_t with_callees( binary::c_rva at );

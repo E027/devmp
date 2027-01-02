@@ -591,6 +591,37 @@ namespace devmp::tests {
                 same == 32 );
         }
 
+        /// @brief a function that decides by a register nobody has set. it may, if it answers the same both ways
+        void decides_by_nothing( ) {
+            symbolic::c_arena a{ };
+            const auto        rcx{ a.symbol( "rcx", 8 ) };
+            const auto        plus{
+                [ & ]( const std::uint64_t n ) { return a.binary( e_kind::add, rcx, a.constant( n, 8 ) ); } };
+            const auto by{ a.compare( e_kind::cmp_eq, a.symbol( "entry_rbp", 8 ), a.constant( 0, 8 ) ) };
+
+            const auto compiled{ [ & ]( const symbolic::id_t one, const symbolic::id_t other ) {
+                devirt::model::native_function_t f{ };
+                auto&                            branches{ f.m_blocks.emplace_back( ).m_branches };
+
+                branches.push_back( { .m_terms = { by }, .m_result = one } );
+                branches.push_back( { .m_result = other } );
+
+                auto ir{ devirt::codegen::write_native_ir( a, f, "f", std::nullopt ) };
+
+                return ir ? devirt::judge::c_live_code::make( std::move( *ir ), "f" )
+                          : std::expected< devirt::judge::c_live_code, std::string >{ std::unexpected( ir.error( ) ) };
+            } };
+
+            const auto same{ compiled( plus( 1 ), a.binary( e_kind::sub, rcx, a.constant( ~0ULL, 8 ) ) ) };
+            const auto two{ compiled( plus( 1 ), plus( 2 ) ) };
+
+            expect_true( "both sides give the same: compiled", same.has_value( ) );
+            expect_true( "both sides give the same: the answer", same && ( *same )( { 41, 0, 0, 0 } ) == 42 );
+            expect_equal(
+                "they give different answers", two ? "compiled" : two.error( ),
+                "it reads entry_rbp, which has no value" );
+        }
+
         /// @brief two body paths that always hold at once, each with its own next z: the same one, or a refusal
         void steps_at_once( ) {
             symbolic::c_arena a{ };
@@ -1131,6 +1162,7 @@ namespace devmp::tests {
             random_models( );
             values_handed_on( );
             one_arm_read( );
+            decides_by_nothing( );
             steps_at_once( );
             value_left_behind( );
             live_page( );

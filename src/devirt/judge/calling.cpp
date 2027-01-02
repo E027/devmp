@@ -48,11 +48,15 @@ namespace devmp::devirt::judge {
             seen.m_known |= word.m_bytes;
         }
 
+        /// the bytes in which two numbers may differ that are made the same way of two places in the frame
+        constexpr std::uint64_t k_in_frame{ 0xFFFF };
+
         /// @brief another run on the input of a known one, to look up words by their place in the known one
         class c_other_run {
         public:
-            c_other_run( const known_run_t& known, seen_run_t run ) : m_run{ std::move( run ) } {
-                c_run_comparison comparison{ known, m_run, []( const auto& word ) { return word.m_bytes; } };
+            c_other_run( const known_run_t& known, seen_run_t run, const c_run_comparison::e_code code )
+                : m_run{ std::move( run ) } {
+                c_run_comparison comparison{ known, m_run, []( const auto& word ) { return word.m_bytes; }, code };
 
                 m_is_comparable = m_run.m_error.empty( ) && comparison.difference( { } ).empty( );
                 m_moved         = comparison.moved( );
@@ -129,7 +133,9 @@ namespace devmp::devirt::judge {
 
             pool.run( known.size( ), [ & ]( c_emulator& on, const std::size_t i ) {
                 if ( !different[ i ].empty( ) )
-                    out[ i ].emplace( known[ i ], run_on( program, on, own, rva, known[ i ].m_input ) );
+                    out[ i ].emplace(
+                        known[ i ], run_on( program, on, own, rva, known[ i ].m_input ),
+                        c_run_comparison::e_code::other );
             } );
 
             return out;
@@ -201,7 +207,7 @@ namespace devmp::devirt::judge {
 
         private:
             void compare_run( const std::size_t i, const excuse_t& excuse ) {
-                c_run_comparison comparison{ m_known[ i ], m_runs[ i ], excuse };
+                c_run_comparison comparison{ m_known[ i ], m_runs[ i ], excuse, c_run_comparison::e_code::same };
 
                 m_different[ i ] = comparison.difference( m_kept );
 
@@ -229,7 +235,7 @@ namespace devmp::devirt::judge {
 
             /// @brief compares run @p i again, now that two runs of the new code show which bytes are undefined there
             void compare_with_new_code( const std::size_t i, const c_other_run& one, const c_other_run& other ) {
-                const c_other_run old{ m_known[ i ], m_runs[ i ] };
+                const c_other_run old{ m_known[ i ], m_runs[ i ], c_run_comparison::e_code::same };
 
                 std::vector< std::pair< differing_word_t, std::uint64_t > > made_of_stack{ };
 
@@ -247,6 +253,21 @@ namespace devmp::devirt::judge {
 
                     if ( ( word.m_bytes & ~undefined ) == 0 && !is_own_return_address )
                         return undefined;
+
+                    // a function without a result often leaves the stack cookie combined with rsp in rax, and one that
+                    // returns a bool leaves it above al. the frame of the new code has another size
+                    if ( word.m_what == differing_word_t::e_what::rax
+                         && a
+                         && b
+                         && was
+                         && ( ( ( *a ^ *was ) | ( *b ^ *was ) ) & ~k_in_frame ) == 0 ) {
+                        auto above{ word };
+
+                        above.m_bytes &= ~k_in_frame;
+                        made_of_stack.emplace_back( above, *was );
+
+                        return word.m_bytes | ( k_in_frame & ~symbolic::width_mask( 1 ) );
+                    }
 
                     // a number computed from the position of the stack. the new code computes the same one
                     if ( a && b && was && ( ( ( *a ^ *was ) | ( *b ^ *was ) ) & word.m_bytes ) == 0 ) {
@@ -491,8 +512,10 @@ namespace devmp::devirt::judge {
             std::erase_if( runs, [ & ]( known_run_t& run ) {
                 const auto is_other{ take_out( run.m_input, run.m_seen ) };
 
-                if ( is_other )
+                if ( is_other ) {
+                    run.m_input.m_given.forget_numbered_calls( );
                     again.push_back( std::move( run.m_input ) );
+                }
 
                 return is_other;
             } );
@@ -549,11 +572,11 @@ namespace devmp::devirt::judge {
                 to += pointer->m_value - given->m_was;
 
                 if ( const binary::c_address local{ pointer->m_value }; c_emulator::in_stack( local ) ) {
-                    // the address of an argument is no way to the frame below it
-                    if ( is_of_caller( local ) && !is_of_caller( to ) )
-                        return true;
-
                     const auto end{ frame_end( seen.m_calls[ given->m_call ], local ) };
+
+                    // the address of an argument is no way to the frame below it
+                    if ( local > end && to < end + k_word )
+                        return true;
 
                     if ( local < end
                          && c_emulator::in_stack( to )

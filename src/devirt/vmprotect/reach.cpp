@@ -26,7 +26,7 @@ namespace devmp::devirt::vmprotect {
             std::vector< binary::c_rva > out{ };
 
             for ( const auto& s : image.sections( ) ) {
-                if ( &s == &vm )
+                if ( is_vm_or_loader( image, vm, s ) )
                     continue;
 
                 for ( auto at{ s.m_rva }; s.contains( at, sizeof( std::uint64_t ) ); at += 1 ) {
@@ -60,9 +60,15 @@ namespace devmp::devirt::vmprotect {
                   m_splitter{ image, vm },
                   m_seen( image.size( ) ) {}
 
+            [[nodiscard]] bool is_protectors( const binary::c_rva at ) const {
+                const auto* const s{ m_image.section_at( at ) };
+
+                return s != nullptr && is_vm_or_loader( m_image, m_vm, *s );
+            }
+
             /// @brief something at @p from leads to @p to
             void lead( const binary::c_rva from, const binary::c_rva to ) {
-                if ( m_vm.contains( to ) ) {
+                if ( is_protectors( to ) ) {
                     if ( !m_out.m_enters_vm )
                         m_out.m_enters_vm = from;
                 }
@@ -230,17 +236,20 @@ namespace devmp::devirt::vmprotect {
         const auto in_data{ addresses_in_data( image, vm ) };
         const auto exported{ image.exported_functions( ) };
 
+        const auto entry{ image.loader( ) != nullptr ? image.loader( )->m_entry : image.entry( ) };
+
         // in a packed file that is the loader, which has no section of the program
-        walk.lead( image.entry( ), image.entry( ) );
+        walk.lead( entry, entry );
 
         for ( const auto places : { std::span{ in_data }, std::span{ exported }, more } )
             for ( const auto at : places )
                 walk.lead( at, at );
 
         for ( const auto& f : image.functions( ) ) {
-            // a table that nobody reads any more may still name what was a handler
-            if ( vm.contains( f.m_begin )
-                 || std::ranges::binary_search( replaced, f.m_begin )
+            // the parts of a replaced function are not needed any more either, and a table that nobody reads may still
+            // name what was a handler
+            if ( walk.is_protectors( f.m_begin )
+                 || std::ranges::binary_search( replaced, image.pe( ).parts_of( f ).back( ).m_begin )
                  || was_a_handler( image, f.m_begin ) )
                 continue;
 

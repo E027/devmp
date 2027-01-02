@@ -177,9 +177,9 @@ namespace devmp::devirt::codegen {
 
             /// @brief returns @p root with symbols in place of addresses
             /// @note a number that equals an address in the image is taken for one only if it is used like one: added
-            ///       to, chosen, compared, passed on or read from. a program does not compute with the bits of such an
-            ///       address. it may do that with an address in the frame, as for a stack cookie, but no ordinary
-            ///       number is equal to one of these
+            ///       to, chosen, compared, passed on, read from or taken apart into its bytes, as the VM does to move
+            ///       it. a program does not compute with the bits of such an address. it may do that with an address in
+            ///       the frame, as for a stack cookie, but no ordinary number is equal to one of these
             [[nodiscard]] symbolic::id_t in( const symbolic::id_t root ) {
                 std::vector< key_t > stack{ { root, true } };
 
@@ -231,8 +231,18 @@ namespace devmp::devirt::codegen {
                     case bit_xor: return is_below( i == 0 ? n.m_b : n.m_a, i == 0 ? n.m_a : n.m_b );
                     case select:  return i != 0 && whole;
                     case load:    return true;
+                    case extract:
+                    case shr:     return i == 0 && whole && m_image.may_be_moved( ) && takes_bytes( n );
                     default:      return symbolic::is_comparison( n.m_kind ) && m_arena.at( n.m_a ).m_width == k_word;
                 }
+            }
+
+            /// @brief whether @p n, an extract or shr, is some of the bytes of its first operand
+            [[nodiscard]] bool takes_bytes( const symbolic::node_t& n ) const {
+                const auto& by{ m_arena.at( n.m_b ) };
+
+                return n.m_kind == symbolic::e_kind::extract
+                    || ( by.m_kind == symbolic::e_kind::constant && by.m_value % 8 == 0 );
             }
 
             /// @brief whether @p number only fills zero bits of @p address that do not depend on where the image is

@@ -95,8 +95,9 @@ namespace devmp::devirt::vmprotect {
         /// @brief whether the code at @p rva reads @p reg before writing it, or the first function it calls does
         [[nodiscard]] bool reads( binary::c_rva rva, arch::c_register_set reg ) const;
 
-        /// @brief the places @p i at @p at goes on to, none behind a call or a return
-        [[nodiscard]] static std::vector< binary::c_rva > after( const arch::x64::instruction_t& i, binary::c_rva at );
+        /// @brief the places @p i at @p at goes on to, none behind a call or a return. what the protector has put where
+        ///        a function was does not count, it uses all registers
+        [[nodiscard]] std::vector< binary::c_rva > after( const arch::x64::instruction_t& i, binary::c_rva at ) const;
 
         const emulation::c_program&      m_image;
         std::shared_ptr< const known_t > m_known{ };

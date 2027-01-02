@@ -29,9 +29,15 @@ namespace devmp::devirt::recovery::blocks {
 
         std::vector< emulation::inner_entry_t > m_inner_entries{ }; ///< of the functions that it calls inside of the VM
 
+        /// where it takes memory for its frame. none if addresses of the VM are kept in there, see manner_t
+        std::vector< emulation::taken_frame_t > m_taken_frames{ };
+
         /// where its calls return to in the VM. a tail call is not listed, because an exception from it is up to the
         /// caller
         std::set< binary::c_address > m_returns{ };
+
+        /// of these, where its code goes on. the other calls do not come back
+        std::set< binary::c_address > m_comes_back{ };
 
         /// an exception from one of its calls ends the program. lift does not know that, its caller may set it
         bool m_ends_exceptions{ };

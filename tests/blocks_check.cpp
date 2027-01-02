@@ -453,6 +453,32 @@ namespace devmp::tests {
 
             expect_equal( "paths that a register decides: native", got.m_why, "" );
             expect_true( std::format( "in {} tries", got.m_tries ), got.m_tries <= 3 );
+
+            // the same with a distance of 4 or 8 in the upper half of a word, and edx in the lower one: mov r8d, 4;
+            // test ecx, ecx; je on; mov r8d, 8; on: shl r8, 20h; mov eax, edx; or r8, rax; mov [ rsp + 8 ], r8; ...;
+            // last: mov r8, [ rsp + 8 ]; shr r8, 20h; lea rax, [ one - 4 ]; add r8, rax; jmp r8
+            const auto packed{
+                tried( { 0x41, 0xB8, 4,    0,    0,    0,    0x85, 0xC9, 0x74, 0x06, 0x41, 0xB8, 8,    0,    0,
+                         0,    0x49, 0xC1, 0xE0, 0x20, 0x8B, 0xC2, 0x4C, 0x0B, 0xC0, 0x4C, 0x89, 0x44, 0x24, 0x08,
+                         0xEB, 0x00, 0xEB, 0x00, 0x85, 0xD2, 0x74, 0x02, 0xFF, 0xC2, 0xEB, 0x00, 0x4C, 0x8B, 0x44,
+                         0x24, 0x08, 0x49, 0xC1, 0xE8, 0x20, 0x48, 0x8D, 0x05, 2,    0,    0,    0,    0x4C, 0x03,
+                         0xC0, 0x41, 0xFF, 0xE0, 0x8D, 0x42, 0x01, 0xC3, 0x8D, 0x04, 0x52, 0xC3 } ) };
+
+            expect_equal( "paths that half a word decides: native", packed.m_why, "" );
+
+            // each path packs its word before they join, and behind go it is copied: mov r8d, 4; shl r8, 20h; mov eax,
+            // edx; or r8, rax; mov [ rsp + 8 ], r8; test ecx, ecx; je on; the same with 8; on: ...; go: mov r8, [ rsp +
+            // 8 ]; mov [ rsp + 10h ], r8; test r9d, r9d; je over; inc edx; over: jmp last; last: mov r8, [ rsp + 10h ]
+            const auto copied{
+                tried( { 0x41, 0xB8, 4,    0,    0,    0,    0x49, 0xC1, 0xE0, 0x20, 0x8B, 0xC2, 0x4C, 0x0B, 0xC0,
+                         0x4C, 0x89, 0x44, 0x24, 0x08, 0x85, 0xC9, 0x74, 0x14, 0x41, 0xB8, 8,    0,    0,    0,
+                         0x49, 0xC1, 0xE0, 0x20, 0x8B, 0xC2, 0x4C, 0x0B, 0xC0, 0x4C, 0x89, 0x44, 0x24, 0x08, 0xEB,
+                         0x00, 0xEB, 0x00, 0x85, 0xD2, 0x74, 0x02, 0xFF, 0xC2, 0xEB, 0x00, 0x4C, 0x8B, 0x44, 0x24,
+                         0x08, 0x4C, 0x89, 0x44, 0x24, 0x10, 0x45, 0x85, 0xC9, 0x74, 0x02, 0xFF, 0xC2, 0xEB, 0x00,
+                         0x4C, 0x8B, 0x44, 0x24, 0x10, 0x49, 0xC1, 0xE8, 0x20, 0x48, 0x8D, 0x05, 2,    0,    0,
+                         0,    0x4C, 0x03, 0xC0, 0x41, 0xFF, 0xE0, 0x8D, 0x42, 0x01, 0xC3, 0x8D, 0x04, 0x52, 0xC3 } ) };
+
+            expect_equal( "and that is copied at an earlier join: native", copied.m_why, "" );
         }
 
         /// @brief what a called function may change
@@ -490,6 +516,29 @@ namespace devmp::tests {
 
             expect_equal( "a saved register given away: native", stale.m_why, "" );
             expect_equal( "it is read again", std::to_string( stale.m_loads ), "1" );
+
+            // mov dword [ rsp + 24h ], 5; mov [ rsp + 28h ], rbx; mov rax, [ rsp + 26h ]; mov [ rsp + 26h ], rax: the
+            // register is saved, and written again together with two bytes below it
+            const auto in_pieces{ [ & ]( const bytes_t& before, const bytes_t& after ) {
+                bytes_t code{ 0xC7, 0x44, 0x24, 0x24, 5,    0,    0,    0,    0x48, 0x89, 0x5C, 0x24,
+                              0x28, 0x48, 0x8B, 0x44, 0x24, 0x26, 0x48, 0x89, 0x44, 0x24, 0x26 };
+
+                code.append_range( before );
+
+                return tried( around( code, k_any, after ) );
+            } };
+
+            // xor ebx, ebx; lea rcx, [ rsp + 20h ]; ...; mov rbx, [ rsp + 28h ]; xor eax, eax
+            const auto put_back{ in_pieces(
+                { 0x33, 0xDB, 0x48, 0x8D, 0x4C, 0x24, 0x20 }, { 0x48, 0x8B, 0x5C, 0x24, 0x28, 0x33, 0xC0 } ) };
+
+            // lea rcx, [ rsp + 2Eh ]; ...; mov eax, [ rsp + 2Ch ]
+            const auto given_away{ in_pieces( { 0x48, 0x8D, 0x4C, 0x24, 0x2E }, { 0x8B, 0x44, 0x24, 0x2C } ) };
+
+            expect_equal( "a register saved in pieces: native", put_back.m_why, "" );
+            expect_equal( "it is not read again", std::to_string( put_back.m_loads ), "0" );
+            expect_equal( "its last bytes given away: native", given_away.m_why, "" );
+            expect_true( "all of it is read again", given_away.m_loads != 0 );
         }
 
         /// @brief words of the frame that a called function leaves alone although it knows an address in the frame
@@ -1169,6 +1218,8 @@ namespace devmp::tests {
                     "past the end, " + name + ": paths lost in a call", std::to_string( got.m_lost ),
                     std::to_string( lost ) );
                 expect_equal( "past the end, " + name + ": native", got.m_why, "" );
+                expect_true(
+                    "past the end, " + name + ": judged behind the call", got.m_goes_on == ( got.m_calls > lost ) );
             }
 
             // sub rsp, 38h; call [ slot1 ]; test eax, eax; je over; add rsp, 38h; ret; over: call [ slot1 ]
@@ -1541,8 +1592,8 @@ namespace devmp::tests {
             expect_true( "with the zeroes behind them", own->m_bytes.size( ) == 0x18 && own->m_bytes[ 4 ] == 0x22 );
             expect_true( "whose of the thread's they are", own->m_index == 3 );
             expect_true(
-                "which one is no input", image->finds_thread_variables( k_base + k_thread_index, 4 )
-                                             && !image->finds_thread_variables( k_base + k_thread_index + 4, 4 ) );
+                "which one is no input", image->is_set_by_system( k_base + k_thread_index, 4 )
+                                             && !image->is_set_by_system( k_base + k_thread_index + 4, 4 ) );
 
             emulation::c_emulator emulator{ *image, emulation::e_call_mode::record };
 
@@ -1742,6 +1793,17 @@ namespace devmp::tests {
 
             expect_equal( "memory taken from the stack: native", taken.m_why, "" );
             expect_equal( "one store into it", std::to_string( taken.m_stores ), "1" );
+
+            // test edx, edx; je over; mov eax, edx; and eax, 0FF0h; add rax, 20h; call helper: another size on one way
+            constexpr std::size_t k_before{ 26 }; // the code it is put behind
+            bytes_t               other_size( k_before );
+
+            plain( other_size, { 0x85, 0xD2, 0x74, 0x10, 0x8B, 0xC2, 0x25, 0xF0, 0x0F, 0, 0, 0x48, 0x83, 0xC0, 0x20 } );
+            to( other_size, { 0xE8 }, k_helper );
+
+            other_size.erase( other_size.begin( ), other_size.begin( ) + k_before );
+
+            expect_equal( "one of two sizes: native", taking( k_probe, other_size ).m_why, "" );
 
             // mov [ rsp - 8 ], rdx: where the memory is to be
             const auto below{ taking( k_probe, { 0x48, 0x89, 0x54, 0x24, 0xF8 } ) };

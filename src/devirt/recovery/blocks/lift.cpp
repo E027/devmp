@@ -59,12 +59,31 @@ namespace devmp::devirt::recovery::blocks {
         /// @brief what the failed attempts have shown about a function
         struct hints_t {
             separators_t           m_separators{ }; ///< what keeps paths apart whose join lost a number
+            std::set< location_t > m_halved{ };     ///< see c_separation::halved
             std::set< location_t > m_idle{ };       ///< see c_vm_entry::idle
             shared_t    m_shares_early{ };          ///< the part of the stack that has to be shared from the beginning
             no_return_t m_no_return{ };
 
             [[nodiscard]] bool operator==( const hints_t& ) const = default;
         };
+
+        /// an instruction and a position in the bytecode
+        using vm_place_t = std::pair< binary::c_address, binary::c_address >;
+
+        /// @brief where the function at @p function begins in the VM, if that looks at its computer before. none if it
+        ///        is simply the beginning of the bytecode
+        [[nodiscard]] std::optional< vm_place_t > beginning_of(
+            const emulation::c_program& image, const binary::c_address function ) {
+            if ( image.loader( ) == nullptr )
+                return std::nullopt;
+
+            symbolic::c_arena arena{ };
+            c_static_machine  machine{ arena, image, nullptr, { } };
+
+            return path_to_vm( machine, function ).transform( []( const path_to_vm_t& path ) {
+                return vm_place_t{ path.m_state.m_rip, path.m_state.m_bytecode };
+            } );
+        }
 
         /// @brief one side of a decision that still has to be followed
         struct side_t {
@@ -81,6 +100,7 @@ namespace devmp::devirt::recovery::blocks {
                 const binary::c_address     function,
                 vmprotect::c_callees* const callees,
                 const manner_t&             manner,
+                std::optional< vm_place_t > begins_at,
                 hints_t                     hints,
                 diagnostics::c_journal&     log )
                 : m_arena{ arena },
@@ -88,9 +108,10 @@ namespace devmp::devirt::recovery::blocks {
                   m_known{ manner.m_others },
                   m_hints{ std::move( hints ) },
                   m_machine{ arena, image, callees, m_hints.m_no_return },
-                  m_parts{ arena, m_machine },
+                  m_parts{ arena, m_machine, m_hints.m_halved },
                   m_separation{ arena, m_machine, m_parts, m_blocks, m_hints.m_separators },
                   m_vm_entry{ arena, m_machine, function, m_hints.m_idle },
+                  m_begins_at{ std::move( begins_at ) },
                   m_calling{ callees != nullptr },
                   m_results{ .m_second = callees != nullptr && callees->gives_second( function ),
                              .m_xmm0   = callees != nullptr },
@@ -138,6 +159,8 @@ namespace devmp::devirt::recovery::blocks {
                 if ( const auto& call{ m_machine.learned( ) }; call && out.m_no_return.m_sites.insert( *call ).second )
                     return out;
 
+                out.m_halved.insert_range( m_separation.halved( ) );
+
                 out.m_separators   = m_separation.separators( );
                 out.m_idle         = m_vm_entry.idle( );
                 out.m_shares_early = m_shares_early;
@@ -164,6 +187,18 @@ namespace devmp::devirt::recovery::blocks {
                 return out;
             }
 
+            /// @brief after a success: see lifted_function_t::m_taken_frames
+            [[nodiscard]] std::vector< emulation::taken_frame_t > taken_frames( ) const {
+                std::vector< emulation::taken_frame_t > out{ };
+
+                for ( block_index_t b{ }; b < m_blocks.size( ); ++b )
+                    for ( const auto& n : m_blocks[ b ].m_nodes )
+                        for ( const auto& taken : n.m_taken_frames )
+                            add_frame( out, taken );
+
+                return out;
+            }
+
             /// @brief see not_lifted_t::m_is_final
             [[nodiscard]] bool refuses_call( ) const noexcept { return m_machine.refuses_call( ); }
 
@@ -175,6 +210,19 @@ namespace devmp::devirt::recovery::blocks {
             [[nodiscard]] std::size_t runs( ) const noexcept { return m_runs; }
 
         private:
+            /// @brief paths that are kept apart may take more or less memory at the same place. what all of them take
+            ///        is added
+            static void add_frame(
+                std::vector< emulation::taken_frame_t >& frames, const emulation::taken_frame_t& taken ) {
+                const auto of{
+                    []( const emulation::taken_frame_t& f ) { return std::tie( f.m_at, f.m_base, f.m_registers ); } };
+
+                if ( const auto known{ std::ranges::find( frames, of( taken ), of ) }; known != frames.end( ) )
+                    known->m_size = std::min( known->m_size, taken.m_size );
+                else
+                    frames.push_back( taken );
+            }
+
             [[nodiscard]] place_t here( ) {
                 const auto& separators{ m_separation.separators( ) };
 
@@ -385,6 +433,9 @@ namespace devmp::devirt::recovery::blocks {
 
                 m_machine.step( *dec );
 
+                if ( const auto& taken{ m_machine.taken_frame( ) } )
+                    r.m_nodes[ n ].m_taken_frames.push_back( *taken );
+
                 take_caught( r.m_nodes[ n ] );
 
                 return true;
@@ -412,8 +463,14 @@ namespace devmp::devirt::recovery::blocks {
                 if ( m_machine.bytecode( ) == binary::c_address{ } )
                     return false;
 
+                // the VM may look at its computer before the function itself begins
+                if ( m_begins_at
+                     && !m_vm_entry.is_known( )
+                     && *m_begins_at != std::pair{ m_machine.rip( ), m_machine.bytecode( ) } )
+                    return false;
+
                 const auto is_own{ m_vm_entry.is_at( m_machine.rip( ), m_machine.bytecode( ) ) };
-                const auto is_first{ r.m_block == 0 && n == 0 && effects.empty( ) };
+                const auto is_first{ r.m_block == 0 && n == 0 && only_looks( effects ) };
 
                 if ( !std::exchange( m_in_vm, true ) || ( is_first && is_own ) ) {
                     if ( is_first )
@@ -787,10 +844,11 @@ namespace devmp::devirt::recovery::blocks {
             c_parts                                   m_parts;
             c_separation                              m_separation;
             c_vm_entry                                m_vm_entry;
-            std::map< binary::c_address, c_vm_entry > m_others{ };  ///< the functions it calls inside of the VM
-            bool                                      m_in_vm{ };   ///< some path has come to the bytecode
-            bool                                      m_calling{ }; ///< calls become effects
-            results_t                                 m_results{ }; ///< that callers look at
+            std::optional< vm_place_t >               m_begins_at{ }; ///< see beginning_of
+            std::map< binary::c_address, c_vm_entry > m_others{ };    ///< the functions it calls inside of the VM
+            bool                                      m_in_vm{ };     ///< some path has come to the bytecode
+            bool                                      m_calling{ };   ///< calls become effects
+            results_t                                 m_results{ };   ///< that callers look at
             std::string                               m_failure{ };
             std::size_t                        m_expressions_before{ }; ///< the size of the arena at the beginning
             diagnostics::c_journal&            m_log;
@@ -819,10 +877,12 @@ namespace devmp::devirt::recovery::blocks {
         if ( callees != nullptr )
             hints.m_no_return.m_names = callees->never_return( );
 
+        const auto begins_at{ beginning_of( image, image.address_of( rva ) ) };
+
         for ( std::size_t tries{ 1 };; ++tries ) {
             const auto begun{ std::chrono::steady_clock::now( ) };
             auto       out{ std::make_unique< lifted_function_t >( ) };
-            c_lifter   lifter{ out->m_arena, image, image.address_of( rva ), callees, manner, hints, log };
+            c_lifter   lifter{ out->m_arena, image, image.address_of( rva ), callees, manner, begins_at, hints, log };
             auto       tree{ lifter.lift( ) };
 
             steps += lifter.steps( );
@@ -836,10 +896,15 @@ namespace devmp::devirt::recovery::blocks {
             if ( tree ) {
                 out->m_tree              = *std::move( tree );
                 out->m_inner_entries     = lifter.inner_entries( );
+                out->m_taken_frames      = lifter.taken_frames( );
                 out->m_forgets_addresses = lifter.forgets_addresses( );
                 out->m_meets_others      = meets_others;
                 out->m_returns           = lifter.returns( );
+                out->m_comes_back        = out->m_returns;
                 out->m_unwinder          = vmprotect::unwinder_of( image, rva );
+
+                for ( const auto& last : hints.m_no_return.m_sites )
+                    out->m_comes_back.erase( last.m_returns_to );
 
                 model::drop_idle_decisions( out->m_arena, out->m_tree );
 

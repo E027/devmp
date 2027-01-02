@@ -11,7 +11,7 @@
 
 <p align="center">
   <img alt="Windows x64" src="https://img.shields.io/badge/windows-x64-0078d4">
-  <img alt="tested on VMProtect 3.8.1" src="https://img.shields.io/badge/tested%20on-VMProtect%203.8.1-c0392b">
+  <img alt="works on VMProtect 3.8 to 3.10" src="https://img.shields.io/badge/works%20on-VMProtect%203.8%20--%203.10-c0392b">
   <img alt="C++23" src="https://img.shields.io/badge/C%2B%2B-23-00599c">
   <a href="LICENSE"><img alt="GPL-2.0" src="https://img.shields.io/badge/license-GPL--2.0-3da639"></a>
 </p>
@@ -100,7 +100,8 @@ them differ from the original, in the upper half of a register or of a stack slo
 protected program differs from the original there in the same way.
 
 The comparison is as good as its inputs. In 1,087 of the 1,631 functions they reach every instruction, in 140 less
-than three quarters. Big functions with many conditions are tested least.
+than three quarters. Big functions with many conditions are tested least. The functions they call are not run, their
+answers are made up, so a mistake around a call can go unnoticed. 0.2.1 fixes one of that kind.
 
 </details>
 
@@ -109,13 +110,17 @@ than three quarters. Big functions with many conditions are tested least.
 | works | does not |
 | --- | --- |
 | loops, `switch`, recursion, calls of other functions and imports | 32-bit programs |
-| pointers, globals, buffers, strings | packed files and import protection |
+| pointers, globals, buffers, strings | packed files |
 | SSE, `float` and `double` | x87, 256-bit AVX, `__vectorcall` with vectors, functions that return two `double`s in registers (Rust and GCC make some) |
 | C++ `try`, `catch` and destructors, `__try` | some functions with exception handlers of their own, `setjmp` |
 | code from MSVC, GCC, Clang, Rust, Delphi, Free Pascal | functions that follow very many pointers |
+| import protection, the calls become ordinary again | files protected with the options Debugger or Memory Protection, many of their functions stay virtual |
 
-It has only been tested on VMProtect 3.8.1 so far. Other versions may work or may not, reports are welcome. The Ultra
-mode (mutation and virtualization) works on my test programs, I have not measured it on programs by others.
+It works on VMProtect 3.8 to 3.10. Other versions may work or may not, reports are welcome.
+
+The Ultra mode (mutation and virtualization) works too. On the same programs by others 94 % of the functions came back at
+the first try, and 98 % do now. With Ultra and import protection together it is 98 % too, on 24 of these programs.
+Functions that call themselves are the weak spot there, some of them stay virtual.
 
 Good to know: two plain reads of the same address become one, so code that relies on `volatile` without `lock` may
 change.
@@ -147,7 +152,11 @@ skipped, the rest is usable.
 
 **devmp itself crashes.** It says which function it was at. Leave that one out with `--skip`, and please report it.
 
-**No virtualized function is found.** The file is packed, or it is a version devmp does not know yet.
+**No virtualized function is found.** It is probably a version devmp does not know yet.
+
+**It says the file is packed.** devmp needs one that was protected without packing.
+
+**It says a DLL is missing.** With import protection the DLLs of the program have to be next to it, as when you run it.
 
 An issue needs the `.log` file that is written next to the result, and the address of the function. The best report has
 the protected file too. If you cannot share it, protect a small program with the same function and settings and attach
@@ -158,8 +167,8 @@ that one.
 <details>
 <summary>Which versions of VMProtect does it work with?</summary>
 
-I tested 3.8.1 and nothing else. There are no patterns of handlers in devmp, so a version close to that one has a chance. If
-you try another one, tell me how it went.
+3.8 to 3.10. I test 3.8.1 myself, users confirmed 3.10.6, and 3.10 with Ultra. Nobody has told me about 3.9 yet. There are
+no patterns of handlers in devmp, so other versions close to these have a chance. If you try one, tell me how it went.
 </details>
 
 <details>
@@ -172,7 +181,12 @@ compiled program. If you have the symbols of the original, IDA still takes them 
 <details>
 <summary>Does it unpack, or restore imports?</summary>
 
-No. It needs a file that is not packed and has its imports.
+It restores imports, but it does not unpack.
+
+With import protection VMProtect replaces every call of an imported function with code of its own that computes the address.
+devmp runs the loader of VMProtect in its emulator, sees where each of these places leads and puts the ordinary call back.
+The new file has an import table with the names of the functions. When no function needs the VM any more, the loader is
+erased too, and the program starts at its own entry point. I have tested this on VMProtect 3.8.1.
 </details>
 
 <details>

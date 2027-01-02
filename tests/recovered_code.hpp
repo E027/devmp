@@ -36,6 +36,7 @@ namespace devmp::tests {
         bool        m_unwound{ }; ///< and whether an exception gets through it
         bool        m_forgets{ }; ///< see lifted_function_t::m_forgets_addresses
         bool        m_asked{ };   ///< the function has only returned for inputs that were found in the new code
+        bool        m_goes_on{ }; ///< some judged run returns after a call
     };
 
     /// @brief the function of @p file with its calls as calls: recovered, written and judged
@@ -93,6 +94,9 @@ namespace devmp::tests {
         else {
             out.m_code    = made->m_replacement.m_code.m_bytes;
             out.m_unwound = !made->m_replacement.m_code.m_unwind.empty( );
+            out.m_goes_on = std::ranges::any_of( made->m_runs, []( const auto& run ) {
+                return !run.m_seen.m_calls.empty( ) && run.m_seen.m_trap == arch::e_trap::none;
+            } );
         }
 
         return out;

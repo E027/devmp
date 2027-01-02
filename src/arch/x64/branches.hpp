@@ -47,7 +47,6 @@ namespace devmp::arch::x64 {
 
         return std::views::iota( std::size_t{ }, places )
              | std::views::filter( [ code ]( const std::size_t i ) {
-                   constexpr std::uint8_t k_rex_w{ 0x48 };
                    constexpr std::uint8_t k_rex_r{ 0x04 };
                    constexpr std::uint8_t k_lea{ 0x8D };
                    constexpr std::uint8_t k_rip{ 0x05 };     // mod 00, r/m 101

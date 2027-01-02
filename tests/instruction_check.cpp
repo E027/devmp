@@ -411,10 +411,46 @@ namespace devmp::tests {
             expect_true( "int3 fills", std::ranges::contains( padded.pad( 3 ).bytes( ), arch::x64::k_int3 ) );
         }
 
+        /// @brief the instructions that use the slot of an import, read back by the decoder
+        void check_uses_of_imports( ) {
+            using arch::x64::e_control_flow;
+
+            constexpr binary::c_rva k_at{ 0x1000 };
+            constexpr binary::c_rva k_slot{ 0x2F008 };
+
+            const auto names_slot{ [ & ]( const arch::x64::instruction_t& i, const arch::x64::operand_t& by ) {
+                return by.rip_relative( )
+                    && i.m_length + static_cast< std::uint64_t >( by.m_displacement ) == std::uint64_t{ k_slot - k_at };
+            } };
+
+            const auto call{ arch::x64::decode( *arch::x64::call_through( k_at, k_slot ) ) };
+            const auto jump{ arch::x64::decode( *arch::x64::jump_through( k_at, k_slot ) ) };
+
+            expect_true(
+                "a call through a slot",
+                call && call->m_flow == e_control_flow::call && names_slot( *call, call->m_operands[ 0 ] ) );
+            expect_true(
+                "a jump through a slot", jump
+                                             && jump->m_flow == e_control_flow::unconditional_branch
+                                             && names_slot( *jump, jump->m_operands[ 0 ] ) );
+
+            for ( std::uint8_t r{ }; r < arch::k_gpr_count; ++r ) {
+                const auto load{
+                    arch::x64::decode( *arch::x64::load_through( k_at, static_cast< arch::e_gpr >( r ), k_slot ) ) };
+
+                const auto to{ load ? load->m_operands[ 0 ].m_register.gpr( ) : std::nullopt };
+
+                expect_true(
+                    std::format( "a load of a slot to {}", arch::k_gpr_names[ r ] ),
+                    to && to->m_index == r && to->m_bits == 64 && names_slot( *load, load->m_operands[ 1 ] ) );
+            }
+        }
+
         [[nodiscard]] int run( ) {
             check_all_effects( );
             check_fields( );
             check_encoder( );
+            check_uses_of_imports( );
 
             return summary( );
         }

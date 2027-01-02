@@ -248,11 +248,6 @@ namespace devmp::devirt::vmprotect {
 
     } // namespace
 
-    c_called_names::c_called_names( const emulation::c_program& image ) : m_image{ image } {
-        for ( const auto& i : image.imports( ) )
-            m_imports.emplace( i.m_slot_rva, i.m_name );
-    }
-
     std::optional< std::string > c_called_names::called_by( const instruction_t& i, const binary::c_rva next ) const {
         const auto place{ place_named_by( i, next ) };
 
@@ -261,9 +256,9 @@ namespace devmp::devirt::vmprotect {
         if ( !goes_through_memory( i ) )
             return name_of( *place );
 
-        const auto slot{ m_imports.find( *place ) };
+        const auto* const import{ m_image.import_in( *place ) };
 
-        return slot != m_imports.end( ) ? std::optional{ slot->second } : std::nullopt;
+        return import != nullptr ? std::optional{ import->m_name } : std::nullopt;
     }
 
     std::optional< std::string > c_called_names::name_of( const binary::c_rva at ) const {
@@ -282,9 +277,10 @@ namespace devmp::devirt::vmprotect {
             return std::nullopt;
 
         const auto slot{ place_named_by( *i, at + i->m_length ) };
-        const auto import{ slot ? m_imports.find( *slot ) : m_imports.end( ) };
 
-        return import != m_imports.end( ) ? std::optional{ import->second } : std::nullopt;
+        const auto* const import{ slot ? m_image.import_in( *slot ) : nullptr };
+
+        return import != nullptr ? std::optional{ import->m_name } : std::nullopt;
     }
 
     c_no_return::c_no_return( const emulation::c_program& image )

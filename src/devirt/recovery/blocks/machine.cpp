@@ -22,6 +22,7 @@
 #include "devirt/vmprotect/native_code.hpp"
 #include "devirt/vmprotect/sections.hpp"
 #include "emulation/emulator.hpp"
+#include "emulation/processor/layout.hpp"
 #include "symbolic/expr/value_set.hpp"
 #include "symbolic/expr/walk.hpp"
 #include "symbolic/solver/values.hpp"
@@ -101,9 +102,6 @@ namespace devmp::devirt::recovery::blocks {
               { .m_begin = image.base( ).value( ),
                 .m_size  = image.size( ),
                 .m_step  = binary::windows::k_pe_image_step } } );
-
-        for ( const auto& i : image.imports( ) )
-            m_slots.insert( i.m_slot_rva );
 
         auto behind{
             false }; // the sections of the protector come behind those of the program, its first one is executable
@@ -335,7 +333,7 @@ namespace devmp::devirt::recovery::blocks {
         if ( s == nullptr || !s->m_code || !rva )
             return { };
 
-        const auto from{ std::span{ m_image.mapped( ) }.subspan( rva->value( ) ) };
+        const auto from{ m_image.code_at( *rva ) };
 
         return from.first( std::min( arch::x64::k_max_length, from.size( ) ) );
     }
@@ -665,6 +663,8 @@ namespace devmp::devirt::recovery::blocks {
         m_cur_dec = &dec;
         m_jumped  = false;
 
+        m_taken_frame.reset( );
+
         if ( const auto taken{ m_now.m_stack_pointers.empty_from( dec ) } )
             empty_frame( *taken );
 
@@ -802,7 +802,7 @@ namespace devmp::devirt::recovery::blocks {
     id_t c_static_machine::load_stack( const binary::c_address at, const std::uint8_t size ) {
         fill_unwritten( at, size );
 
-        return m_demanded.whole( m_arena.extract( m_now.m_stack.load( m_arena, at, size ), size ) );
+        return m_demanded.whole( m_arena.extract( read_stack( m_arena, m_now.m_stack, at, size ), size ) );
     }
 
     void c_static_machine::store_stack( const binary::c_address at, const id_t value, const std::uint8_t size ) {
@@ -866,6 +866,14 @@ namespace devmp::devirt::recovery::blocks {
 
         m_effects->back( ).m_of_thread = true;
         m_reads.erase( m_arena.at( value ).m_symbol );
+
+        if ( m_image.loader( ) != nullptr && number( offset ) == binary::windows::k_teb_peb ) {
+            const auto to_build{ m_arena.constant( binary::windows::k_peb_build, k_word ) };
+
+            // sums are not put in order
+            m_builds.insert( m_arena.binary( e_kind::add, value, to_build ) );
+            m_builds.insert( m_arena.binary( e_kind::add, to_build, value ) );
+        }
 
         return value;
     }
@@ -935,6 +943,17 @@ namespace devmp::devirt::recovery::blocks {
                 return std::nullopt;
 
             return std::pair{ n.m_a, held.m_value == value };
+        }
+
+        /// @brief the number of @p size bytes that @p loader has left at @p at outside the image
+        [[nodiscard]] std::optional< id_t > constant_outside(
+            symbolic::c_arena&         arena,
+            const emulation::loader_t& loader,
+            const binary::c_address    at,
+            const std::uint8_t         size ) {
+            const auto value{ loader.number_outside( at, size ) };
+
+            return value ? std::optional{ arena.constant( *value, size ) } : std::nullopt;
         }
 
     } // namespace
@@ -1024,6 +1043,9 @@ namespace devmp::devirt::recovery::blocks {
     id_t c_static_machine::load( const id_t address, const std::uint8_t size ) {
         const auto e{ decided( address ) };
 
+        if ( const auto known{ load_of_loader( e, size ) } )
+            return *known;
+
         if ( const auto at{ number( e ) } )
             return in_stack( *at ) ? load_stack( binary::c_address{ *at }, size ) : load_image( *at, size );
 
@@ -1071,12 +1093,64 @@ namespace devmp::devirt::recovery::blocks {
         return value;
     }
 
+    std::optional< id_t > c_static_machine::load_of_loader( const id_t address, const std::uint8_t size ) {
+        using namespace binary::windows;
+
+        const auto* const loader{ m_image.loader( ) };
+
+        if ( loader == nullptr )
+            return std::nullopt;
+
+        if ( const auto known{ number( address ) } ) {
+            const binary::c_address at{ *known };
+
+            // windows changes most of the shared page while the program runs
+            return in_shared_data( at, size ) && at != k_shared_data + k_shared_data_build
+                     ? std::nullopt
+                     : constant_outside( m_arena, *loader, at, size );
+        }
+
+        if ( !m_builds.contains( address ) )
+            return std::nullopt;
+
+        return loader->number_outside( emulation::layout::k_teb + k_teb_peb, k_word )
+            .and_then( [ & ]( const std::uint64_t peb ) {
+                return constant_outside( m_arena, *loader, binary::c_address{ peb } + k_peb_build, size );
+            } );
+    }
+
+    bool c_static_machine::answer_cpuid( ) {
+        using enum arch::e_gpr;
+
+        constexpr std::array k_answers{ a, b, c, d };
+
+        const auto* const loader{ m_image.loader( ) };
+
+        const auto asked{
+            [ this ]( const std::size_t r ) { return number( m_arena.extract( m_gpr[ r ], k_word / 2 ) ); } };
+
+        const auto leaf{ loader != nullptr ? asked( arch::k_rax ) : std::nullopt };
+
+        if ( !leaf )
+            return false;
+
+        const auto answers{ loader->m_computer.m_processor(
+            static_cast< std::uint32_t >( *leaf ),
+            static_cast< std::uint32_t >( asked( arch::k_rcx ).value_or( 0 ) ) ) };
+
+        for ( const auto& [ r, answer ] : std::views::zip( k_answers, answers ) )
+            m_gpr[ std::to_underlying( r ) ] = m_arena.constant( answer, k_word );
+
+        return true;
+    }
+
     id_t c_static_machine::load_image( const std::uint64_t at, const std::uint8_t size ) {
         const auto address{ binary::c_address{ at } };
         const auto held{ m_image.read_number( address, size ).value_or( 0 ) };
 
         // the address of an imported function. whatever the file has there, it stands for that function
-        if ( const auto rva{ m_image.rva_of( address ) }; size == k_word && rva && m_slots.contains( *rva ) )
+        if ( const auto rva{ m_image.rva_of( address ) };
+             size == k_word && rva && m_image.import_in( *rva ) != nullptr )
             return m_arena.constant( held, size );
 
         const auto* const s{ section_at( at, size ) };
@@ -1201,8 +1275,23 @@ namespace devmp::devirt::recovery::blocks {
             store( address_of( op ), value.id( ), static_cast< std::uint8_t >( op.m_size / 8 ) );
         }
         else if ( const auto r{ op.m_register.gpr( ) } ) {
-            write_reg( *r, value.id( ) );
+            write_register( *r, value );
         }
+    }
+
+    void c_static_machine::write_register( const arch::x64::gpr_view_t view, const c_value value ) {
+        auto& held{ m_gpr[ view.m_index ] };
+
+        // in the VM the registers of the processor are not those of the function. and sil, 0F0h aligns an address, that
+        // is how the VM makes room for itself
+        if ( const auto is_in_vm{ m_now.m_bytecode != binary::c_address{ } };
+             !is_in_vm
+             && view.m_bits <= 16
+             && m_cur_dec->m_mnemonic != arch::x64::e_mnemonic::bit_and
+             && is_stack_address( m_arena, held ) )
+            held = rest_of_address( m_arena, held );
+
+        c_machine_base::write_register( view, value );
     }
 
     c_value c_static_machine::read_xmm( const std::uint8_t reg, const std::uint8_t half ) {
@@ -1693,6 +1782,9 @@ namespace devmp::devirt::recovery::blocks {
             move_x87( dec );
             return;
         }
+
+        if ( dec.m_mnemonic == arch::x64::e_mnemonic::cpuid && answer_cpuid( ) )
+            return;
 
         if ( dec.m_computes && compute( dec ) )
             return;

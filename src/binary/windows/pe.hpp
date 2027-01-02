@@ -148,6 +148,20 @@ namespace devmp::binary::windows {
     static_assert( sizeof( pe_symbol_t ) == 18 );
     static_assert( sizeof( pe_relocation_t ) == 10 );
 
+    /// @brief one entry of the debug directory
+    struct pe_debug_entry_t {
+        std::uint32_t m_characteristics; ///< 0x00
+        std::uint32_t m_timestamp;       ///< 0x04
+        std::uint16_t m_major;           ///< 0x08
+        std::uint16_t m_minor;           ///< 0x0A
+        std::uint32_t m_type;            ///< 0x0C
+        std::uint32_t m_size;            ///< 0x10
+        std::uint32_t m_virtual_address; ///< 0x14, 0 if the data is not mapped
+        std::uint32_t m_raw_pointer;     ///< 0x18
+    };
+
+    static_assert( sizeof( pe_debug_entry_t ) == 28 );
+
     struct pe_export_directory_t {
         std::uint32_t m_characteristics; ///< 0x00
         std::uint32_t m_timestamp;       ///< 0x04
@@ -175,6 +189,20 @@ namespace devmp::binary::windows {
     };
 
     static_assert( sizeof( pe_thread_directory64_t ) == 40 );
+
+    /// @brief a DLL that the program loads when it first calls it
+    struct pe_delayed_import_t {
+        std::uint32_t m_attributes;   ///< 0x00
+        std::uint32_t m_name;         ///< 0x04, all of these are rvas
+        std::uint32_t m_handle;       ///< 0x08, where the program keeps the handle of the DLL
+        std::uint32_t m_slots;        ///< 0x0C
+        std::uint32_t m_lookup;       ///< 0x10
+        std::uint32_t m_bound_slots;  ///< 0x14
+        std::uint32_t m_unload_slots; ///< 0x18
+        std::uint32_t m_time_stamp;   ///< 0x1C
+    };
+
+    static_assert( sizeof( pe_delayed_import_t ) == 32 );
 
     /// @brief a table of control flow guard. its entries are rvas, each may have a few more bytes behind it
     struct pe_guard_table64_t {

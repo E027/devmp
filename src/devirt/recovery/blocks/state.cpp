@@ -10,6 +10,8 @@ namespace devmp::devirt::recovery::blocks {
 
     namespace {
 
+        using arch::k_word;
+
         using symbolic::e_kind;
         using symbolic::id_t;
         using symbolic::k_none;
@@ -29,6 +31,60 @@ namespace devmp::devirt::recovery::blocks {
 
     bool is_garbage( const std::string_view name ) noexcept {
         return name.starts_with( k_garbage );
+    }
+
+    bool is_stack_address( const symbolic::c_arena& arena, const id_t e ) {
+        const auto& n{ arena.at( e ) };
+
+        if ( n.m_kind != e_kind::constant || n.m_width < k_word / 2 )
+            return false;
+
+        const auto end{ emulation::c_emulator::k_entry_rsp.value( ) };
+        const auto above{ n.m_width == k_word ? 0 : end & ~symbolic::width_mask( n.m_width ) };
+
+        return emulation::c_emulator::in_stack( binary::c_address{ above | n.m_value } );
+    }
+
+    id_t rest_of_address( symbolic::c_arena& arena, const id_t address ) {
+        return arena.symbol( garbage_name( arena.at( address ).m_value ), k_word );
+    }
+
+    id_t read_stack(
+        symbolic::c_arena&         arena,
+        const arch::x64::c_memory& stack,
+        const binary::c_address    at,
+        const std::uint8_t         size ) {
+        constexpr std::uint8_t k_max_overwritten{ 2 };
+
+        const auto value{ stack.load( arena, at, size ) };
+
+        const auto* const last{ stack.find( at + ( size - 1 ) ) };
+
+        if ( value == k_none || last == nullptr || last->m_byte != size - 1 )
+            return value;
+
+        const auto address{ last->m_source };
+
+        if ( !is_stack_address( arena, address ) )
+            return value;
+
+        arch::x64::c_memory changed{ };
+        std::uint8_t        overwritten{ };
+
+        for ( std::uint8_t i{ }; i < size; ++i ) {
+            const auto cell{ *stack.find( at + i ) };
+            const auto is_left{ cell.m_source == address && cell.m_byte == i };
+
+            overwritten += is_left ? 0 : 1;
+            changed.store_byte(
+                at + i, is_left ? arch::x64::byte_cell_t{ rest_of_address( arena, address ), i } : cell );
+        }
+
+        // the VM may move an address in halves of four or two bytes, and then it is a whole one again
+        const auto is_moved{ overwritten == k_max_overwritten && value == arena.extract( address, size ) };
+
+        return overwritten == 0 || overwritten > k_max_overwritten || is_moved ? value
+                                                                               : changed.load( arena, at, size );
     }
 
     bool is_of_entry( const std::string_view name ) noexcept {

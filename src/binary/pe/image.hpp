@@ -21,11 +21,15 @@ namespace devmp::binary::pe {
         std::string m_name{ };     ///< or "#<ordinal>"
         c_rva       m_slot_rva{ }; ///< its slot in the import address table
 
+        /// @brief the number if it is imported by one
+        [[nodiscard]] std::optional< std::uint16_t > ordinal( ) const;
+
         bool operator==( const import_t& ) const = default;
     };
 
     struct export_t {
-        std::string            m_name{ };
+        std::string            m_name{ }; ///< or "#<ordinal>", like the one of an import
+        std::uint32_t          m_ordinal{ };
         std::optional< c_rva > m_rva{ }; ///< none for a forwarder or a broken entry
     };
 
@@ -133,13 +137,14 @@ namespace devmp::binary::pe {
         ///        loader has bound yet. the error says which table is broken
         [[nodiscard]] std::expected< std::vector< import_t >, error_t > imports( ) const;
 
-        /// @brief the named ones, in order
+        /// @brief the named ones in order, then those that only have a number
         [[nodiscard]] std::vector< export_t > exports( ) const;
 
-        /// @brief also those without a name
+        /// @brief where they all are, without forwarders
         [[nodiscard]] std::vector< c_rva > exported_functions( ) const;
 
         /// @brief none for an unknown name or a forwarder
+        /// @param name or "#<ordinal>"
         [[nodiscard]] std::optional< c_rva > export_rva( std::string_view name ) const;
 
         /// @brief the rva of every address the loader corrects when it moves the image
@@ -196,6 +201,9 @@ namespace devmp::binary::pe {
             return true;
         }
 
+        /// @brief takes the section at @p rva for one that nobody writes to, whatever its header says
+        void make_constant( c_rva rva ) noexcept;
+
         /// @brief replaces the contents, the size has to be the same
         [[nodiscard]] std::expected< void, error_t > set_memory( std::vector< std::uint8_t > mapped );
 
@@ -248,11 +256,11 @@ namespace devmp::binary::pe {
         [[nodiscard]] std::expected< void, error_t > read_imports(
             const std::string& dll, c_rva lookup, c_rva slots, std::vector< import_t >& out ) const;
 
-        /// @brief the function of name @p index, none for a forwarder
-        [[nodiscard]] std::optional< c_rva > exported( std::uint32_t index ) const;
+        /// @brief which function name @p index belongs to, counted from 0
+        [[nodiscard]] std::optional< std::uint32_t > exported( std::uint32_t index ) const;
 
-        /// @brief the same by ordinal, counted from 0
-        [[nodiscard]] std::optional< c_rva > exported_as( std::uint32_t ordinal ) const;
+        /// @brief where exported function @p index is, none for a forwarder and for an unused number
+        [[nodiscard]] std::optional< c_rva > exported_as( std::uint32_t index ) const;
     };
 
 } // namespace devmp::binary::pe

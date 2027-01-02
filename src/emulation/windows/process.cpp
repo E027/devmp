@@ -7,12 +7,14 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <utility>
 
 #include "arch/calling_convention.hpp"
 #include "arch/x64/encoder.hpp"
+#include "binary/windows/dll_search.hpp"
 #include "binary/windows/pe.hpp"
 #include "binary/windows/shared_data.hpp"
 #include "binary/windows/thread_block.hpp"
@@ -31,14 +33,18 @@ namespace devmp::emulation::windows {
         constexpr binary::c_address k_peb{ k_teb + k_page };
         constexpr binary::c_address k_ldr{ k_teb + 2 * k_page };
         constexpr binary::c_address k_ldr_entries{ k_ldr + 0x100 };
-        constexpr std::uint64_t     k_process_size{ 0x10000 };
 
         /// of an entry in the module lists. its full name is at +0x100, the short one at +0x200
         constexpr std::uint64_t k_ldr_entry_size{ 0x300 };
 
-        /// modules lie below the stubs, so that the rva of every export is positive and fits into 32 bits
         constexpr std::uint64_t k_module_stride{ 0x400000 };
-        constexpr std::size_t   k_max_modules{ ( k_stubs - k_modules ) / k_module_stride };
+        constexpr std::size_t   k_max_modules{ k_modules_size / k_module_stride };
+
+        /// the image itself is in the lists too
+        constexpr std::uint64_t k_process_size{
+            page_up( ( k_ldr_entries - k_teb ) + ( k_max_modules + 1 ) * k_ldr_entry_size ) };
+
+        constexpr binary::c_address k_other_heap{ k_heap + k_heap_size / 2 };
 
         constexpr std::uint64_t k_stubs_size{ page_up( k_max_stubs * k_stub_stride ) };
 
@@ -79,33 +85,18 @@ namespace devmp::emulation::windows {
             put( machine, at + 8, buffer );
         }
 
-        /// @brief sorted, each name once
-        [[nodiscard]] std::vector< std::string > exports_of( const std::string& key ) {
-            std::vector< std::string > out{ };
-
-            if ( const auto dll{ system_dll( key ) } )
-                for ( auto& e : dll->exports( ) )
-                    out.push_back( std::move( e.m_name ) );
-
-            std::ranges::sort( out );
-
-            out.erase( std::ranges::unique( out ).begin( ), out.end( ) );
-
-            return out;
-        }
-
         /// @brief numbers of the system calls in this computer's ntdll, where every Nt function begins with mov r10,
         ///        rcx; mov eax, number
         [[nodiscard]] std::map< std::uint32_t, std::string > system_calls( ) {
             constexpr std::uint64_t k_head{ 0xB8D1'8B4C };
 
             std::map< std::uint32_t, std::string > out{ };
-            const auto                             ntdll{ system_dll( "ntdll.dll" ) };
+            const auto                             ntdll{ dll_of( { }, "ntdll.dll" ) };
 
             if ( !ntdll )
                 return out;
 
-            for ( const auto& [ name, rva ] : ntdll->exports( ) ) {
+            for ( const auto& [ name, ordinal, rva ] : ntdll->exports( ) ) {
                 if ( !rva || !name.starts_with( "Nt" ) )
                     continue;
 
@@ -120,7 +111,16 @@ namespace devmp::emulation::windows {
         }
 
         void put( std::vector< std::uint8_t >& bytes, const std::uint64_t at, const auto& value ) {
-            require( binary::write( std::span{ bytes }, at, value ), "build a module" );
+            require( binary::write( std::span{ bytes }, at, value ), "build a page" );
+        }
+
+        /// @brief the number of a windows that is not the one of @p shared
+        [[nodiscard]] std::uint32_t other_build( const std::span< const std::uint8_t > shared ) {
+            constexpr std::uint32_t k_windows10{ 19'045 };
+            constexpr std::uint32_t k_windows11{ 22'631 };
+
+            return binary::read< std::uint32_t >( shared, k_shared_data_build ) == k_windows10 ? k_windows11
+                                                                                               : k_windows10;
         }
 
         /// @brief writes the headers of an x64 DLL at the beginning of its @p image
@@ -166,29 +166,34 @@ namespace devmp::emulation::windows {
         return name;
     }
 
-    std::optional< binary::pe::c_image > system_dll( const std::string& key ) {
-        // names of API sets are in downlevel
-        for ( const auto* const directory : { R"(C:\Windows\System32\)", R"(C:\Windows\System32\downlevel\)" } ) {
-            std::ifstream in{ directory + key, std::ios::binary };
+    std::optional< binary::pe::c_image > dll_of( const std::filesystem::path& program, const std::string& key ) {
+        const auto path{ dll_path( program, key ) };
 
-            if ( !in )
-                continue;
+        if ( !path )
+            return std::nullopt;
 
-            if ( const auto file{ binary::pe::c_file::parse(
-                     std::vector< std::uint8_t >{ std::istreambuf_iterator< char >{ in }, { } } ) } )
-                return binary::pe::c_image::map( *file );
-        }
+        std::ifstream in{ *path, std::ios::binary };
+        const auto    file{
+            binary::pe::c_file::parse( std::vector< std::uint8_t >{ std::istreambuf_iterator< char >{ in }, { } } ) };
 
-        return std::nullopt;
+        return file ? std::optional{ binary::pe::c_image::map( *file ) } : std::nullopt;
     }
 
-    c_process::c_process( c_machine& machine, const binary::pe::c_image& image, std::vector< function_t > bound )
+    c_process::c_process(
+        c_machine&                 machine,
+        const binary::pe::c_image& image,
+        std::vector< function_t >  bound,
+        std::filesystem::path      program,
+        const bool                 other_windows )
         : m_machine{ machine },
           m_image{ image },
+          m_program{ std::move( program ) },
+          m_other_windows{ other_windows },
           m_functions{ std::move( bound ) },
           m_bound{ m_functions.size( ) },
           m_next_view{ k_views },
-          m_heap_next{ k_heap } {
+          m_heap_begin{ other_windows ? k_other_heap : k_heap },
+          m_heap_next{ m_heap_begin } {
         map_fixed( );
         write_environment( );
 
@@ -245,6 +250,9 @@ namespace devmp::emulation::windows {
 
         std::memcpy( shared.data( ), reinterpret_cast< const void* >( k_shared_data.value( ) ), shared.size( ) );
 
+        if ( m_other_windows )
+            put( shared, k_shared_data_build, other_build( shared ) );
+
         require(
             m_machine.map( k_shared_data, k_shared_data_size, k_read ) && m_machine.write( k_shared_data, shared ),
             "map the shared page" );
@@ -255,8 +263,8 @@ namespace devmp::emulation::windows {
 
         put( m_machine, k_peb + 0x118, number( 0x26C ), 4 ); // major
         put( m_machine, k_peb + 0x11C, number( 0x270 ), 4 ); // minor
-        put( m_machine, k_peb + 0x120, number( 0x260 ), 2 ); // build
-        put( m_machine, k_peb + 0x124, 2, 4 );               // VER_PLATFORM_WIN32_NT
+        put( m_machine, k_peb + k_peb_build, number( k_shared_data_build ), 2 );
+        put( m_machine, k_peb + 0x124, 2, 4 ); // VER_PLATFORM_WIN32_NT
 
         m_machine.set( e_register::gs_base, k_teb );
     }
@@ -336,16 +344,40 @@ namespace devmp::emulation::windows {
     std::expected< void, std::string > c_process::map_module( const std::string& key, const binary::c_address base ) {
         constexpr std::uint32_t k_directory{ k_page };
 
-        const auto names{ exports_of( key ) };
-        const auto n{ static_cast< std::uint32_t >( names.size( ) ) };
+        const auto file{ dll( key ) };
+        auto       exports{ file ? file->exports( ) : std::vector< binary::pe::export_t >{ } };
 
-        pe_export_directory_t directory{ .m_function_count = n, .m_name_count = n };
+        if ( !file )
+            m_missing.push_back( key );
+
+        // whoever looks up a name expects them in order
+        const auto unnamed{ std::ranges::stable_partition( exports, []( const binary::pe::export_t& e ) {
+            return !e.m_name.starts_with( '#' );
+        } ) };
+
+        std::ranges::sort( exports.begin( ), unnamed.begin( ), { }, &binary::pe::export_t::m_name );
+
+        const auto    names{ static_cast< std::uint32_t >( unnamed.begin( ) - exports.begin( ) ) };
+        std::uint32_t first{ };
+        std::uint32_t functions{ };
+
+        if ( !exports.empty( ) ) {
+            const auto [ lowest, highest ]{
+                std::ranges::minmax( exports | std::views::transform( &binary::pe::export_t::m_ordinal ) ) };
+
+            first     = lowest;
+            functions = highest - lowest + 1;
+        }
+
+        pe_export_directory_t directory{ .m_ordinal_base   = first,
+                                         .m_function_count = functions,
+                                         .m_name_count     = names };
 
         directory.m_functions     = k_directory + sizeof( directory );
-        directory.m_names         = directory.m_functions + n * sizeof( std::uint32_t );
-        directory.m_name_ordinals = directory.m_names + n * sizeof( std::uint32_t );
+        directory.m_names         = directory.m_functions + functions * sizeof( std::uint32_t );
+        directory.m_name_ordinals = directory.m_names + names * sizeof( std::uint32_t );
 
-        std::vector< std::uint8_t > image( directory.m_name_ordinals + n * sizeof( std::uint16_t ) );
+        std::vector< std::uint8_t > image( directory.m_name_ordinals + names * sizeof( std::uint16_t ) );
 
         // the strings go behind the tables. returns the rva
         const auto add{ [ & ]( const std::string& text ) {
@@ -359,16 +391,22 @@ namespace devmp::emulation::windows {
 
         directory.m_name = add( key );
 
-        for ( std::uint32_t i{ }; i < n; ++i ) {
-            const auto stub{ address_of( key, names[ i ] ) };
+        for ( std::uint32_t i{ }; i < exports.size( ); ++i ) {
+            const auto& [ name, ordinal, rva ]{ exports[ i ] };
+            const auto index{ ordinal - first };
+            const auto stub{ address_of( key, name ) };
 
             if ( stub <= base || stub - base > 0xFFFF'FFFFULL )
-                return std::unexpected( std::format( "{}: no stub for its export {}", key, names[ i ] ) );
+                return std::unexpected( std::format( "{}: no stub for its export {}", key, name ) );
 
-            put( image, directory.m_functions + i * sizeof( std::uint32_t ),
+            put( image, directory.m_functions + index * sizeof( std::uint32_t ),
                  static_cast< std::uint32_t >( stub - base ) );
-            put( image, directory.m_names + i * sizeof( std::uint32_t ), add( names[ i ] ) );
-            put( image, directory.m_name_ordinals + i * sizeof( std::uint16_t ), static_cast< std::uint16_t >( i ) );
+
+            if ( i < names ) {
+                put( image, directory.m_names + i * sizeof( std::uint32_t ), add( name ) );
+                put( image, directory.m_name_ordinals + i * sizeof( std::uint16_t ),
+                     static_cast< std::uint16_t >( index ) );
+            }
         }
 
         image.resize( page_up( image.size( ) ) );
@@ -395,8 +433,10 @@ namespace devmp::emulation::windows {
         if ( const auto it{ std::ranges::find( m_modules, key ) }; it != m_modules.end( ) )
             return ( k_modules + static_cast< std::uint64_t >( it - m_modules.begin( ) ) * k_module_stride ).value( );
 
-        if ( m_modules.size( ) >= k_max_modules )
+        if ( m_modules.size( ) >= k_max_modules ) {
+            m_log.debug( "{}: too many modules", key );
             return 0;
+        }
 
         const auto base{ k_modules + m_modules.size( ) * k_module_stride };
 
@@ -452,15 +492,15 @@ namespace devmp::emulation::windows {
     }
 
     std::expected< range_t, std::string > c_process::map_view( const std::string& key ) {
-        const auto dll{ system_dll( key ) };
+        const auto file{ dll( key ) };
 
-        if ( !dll )
+        if ( !file )
             return std::unexpected( "no such system DLL" );
 
-        const range_t view{ m_next_view, page_up( dll->size( ) ) };
+        const range_t view{ m_next_view, page_up( file->size( ) ) };
 
         if ( !m_machine.map( view.m_address, view.m_size, k_read )
-             || !m_machine.write( view.m_address, dll->mapped( ) ) )
+             || !m_machine.write( view.m_address, file->mapped( ) ) )
             return std::unexpected( "mapping failed" );
 
         m_mapped.push_back( view );
@@ -495,7 +535,7 @@ namespace devmp::emulation::windows {
 
     std::vector< range_t > c_process::memory( ) const {
         std::vector< range_t > out{ { k_teb, k_process_size },
-                                    { k_heap, page_up( m_heap_next - k_heap ) },
+                                    { m_heap_begin, page_up( m_heap_next - m_heap_begin ) },
                                     { k_shared_data, k_shared_data_size } };
 
         out.append_range( m_mapped );

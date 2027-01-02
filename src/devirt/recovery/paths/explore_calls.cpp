@@ -84,9 +84,11 @@ namespace devmp::devirt::recovery {
                 const e_left                        left,
                 const e_search                      search,
                 diagnostics::c_journal&             log,
-                const std::span< const scenario_t > first = { } )
+                const std::span< const scenario_t > first      = { },
+                std::set< binary::c_address >       comes_back = { } )
                 : m_image{ image },
                   m_first{ first },
+                  m_comes_back{ std::move( comes_back ) },
                   m_emulator{ emulator },
                   m_own{ own },
                   m_never_return{ never_return },
@@ -383,7 +385,7 @@ namespace devmp::devirt::recovery {
             [[nodiscard]] bool learn_no_return( const c_emulator::partial_t& run ) {
                 auto call{ never_came_back( m_image, m_rva, run ) };
 
-                if ( !call )
+                if ( !call || m_comes_back.contains( call->m_returns_to ) )
                     return false;
 
                 m_log.debug( "calls: {} does not come back to {:#x}", call->m_name, call->m_returns_to );
@@ -967,7 +969,8 @@ namespace devmp::devirt::recovery {
             static constexpr std::size_t k_max_unknown{ 8 };
 
             const emulation::c_program&           m_image;
-            const std::span< const scenario_t >   m_first; ///< see sample_calls
+            const std::span< const scenario_t >   m_first;      ///< see sample_calls
+            const std::set< binary::c_address >   m_comes_back; ///< see sample_calls
             c_emulator&                           m_emulator;
             const c_emulator::own_calls_t&        m_own; ///< the program's functions that are called, not looked into
             const std::set< std::string >&        m_never_return; ///< as the program's code tells
@@ -1063,18 +1066,19 @@ namespace devmp::devirt::recovery {
     }
 
     std::unique_ptr< calling_function_t > sample_calls(
-        const emulation::c_program&         image,
-        c_emulator&                         emulator,
-        const binary::c_rva                 rva,
-        diagnostics::c_journal&             log,
-        const std::span< const scenario_t > first ) {
+        const emulation::c_program&          image,
+        c_emulator&                          emulator,
+        const binary::c_rva                  rva,
+        diagnostics::c_journal&              log,
+        const std::span< const scenario_t >  first,
+        const std::set< binary::c_address >& comes_back ) {
         vmprotect::c_callees                  callees{ image };
         const auto                            own{ own_calls_of( callees ) };
         std::unique_ptr< calling_function_t > out{ };
 
         for ( const auto left : { e_left::zero, e_left::fixed } ) {
-            c_call_explorer explorer{ image, emulator, own, callees.never_return( ), rva, left, e_search::sample,
-                                      log,   first };
+            c_call_explorer explorer{ image, emulator, own,       callees.never_return( ), rva, left, e_search::sample,
+                                      log,   first,    comes_back };
 
             if ( auto found{ explorer.sample( ) }; out == nullptr || found->m_runs.size( ) > out->m_runs.size( ) )
                 out = std::move( found );

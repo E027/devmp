@@ -58,13 +58,8 @@ namespace devmp::devirt::vmprotect {
 
             auto set{ m_moved && i.jumps_to_value( ) ? set_to( value_of( *m_moved ), rsp ) : std::nullopt };
 
-            // the new value was computed on the stack, from no more words than an instruction has operands
             if ( set )
-                for ( std::uint64_t k{ }; k < arch::x64::k_max_operands; ++k )
-                    if ( const auto at{ set->m_from + k * arch::k_word }; word_at( at ) == set->m_to.value( ) ) {
-                        set->m_from = at + arch::k_word;
-                        break;
-                    }
+                set->m_from += words_used( *set, word_at ) * arch::k_word;
 
             return set;
         }
@@ -97,6 +92,29 @@ namespace devmp::devirt::vmprotect {
         [[nodiscard]] bool operator==( const c_stack_pointers& ) const noexcept = default;
 
     private:
+        /// @brief the new value of @p set was computed on the stack, from no more words than an instruction has
+        ///        operands. the result is still there, or both operands of the NOR that made it
+        /// @return how many words above the old pointer that took, 0 if it was not done there
+        [[nodiscard]] static std::uint64_t words_used( const set_t& set, const auto& word_at ) {
+            const auto is_used{ [ & ]( const std::uint64_t k ) {
+                const auto held{ word_at( set.m_from + k * arch::k_word ) };
+
+                return held == set.m_to.value( ) || held == ~set.m_to.value( );
+            } };
+
+            std::uint64_t first{ };
+
+            while ( first < arch::x64::k_max_operands && !is_used( first ) )
+                ++first;
+
+            auto end{ first };
+
+            while ( end < arch::x64::k_max_operands && is_used( end ) )
+                ++end;
+
+            return end != first ? end : 0;
+        }
+
         /// @brief finds out which registers point into the stack behind @p i
         void go_past( const arch::x64::instruction_t& i ) noexcept;
 

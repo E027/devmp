@@ -7,8 +7,6 @@ namespace devmp::arch::x64 {
 
     namespace {
 
-        constexpr std::uint8_t k_rex_w{ 0x48 };
-
         /// @brief the three bits modrm and the opcodes have for a register
         [[nodiscard]] constexpr std::uint8_t low( const e_gpr r ) noexcept {
             return static_cast< std::uint8_t >( r ) & 7U;
@@ -23,13 +21,37 @@ namespace devmp::arch::x64 {
             return std::array{ static_cast< std::uint8_t >( b )... };
         }
 
+        /// @brief an instruction that ends with the distance to @p target and begins with @p opcode
+        template < std::size_t Size >
+        [[nodiscard]] std::optional< std::array< std::uint8_t, Size + sizeof( binary::distance_t ) > > leading_to(
+            const std::array< std::uint8_t, Size >& opcode, const binary::c_rva at, const binary::c_rva target ) {
+            std::array< std::uint8_t, Size + sizeof( binary::distance_t ) > out{ };
+
+            std::ranges::copy( opcode, out.begin( ) );
+
+            return binary::write_target( out, Size, target - at ) ? std::optional{ out } : std::nullopt;
+        }
+
     } // namespace
 
     std::optional< std::array< std::uint8_t, k_branch_size > > jump(
         const binary::c_rva at, const binary::c_rva target ) {
-        std::array< std::uint8_t, k_branch_size > out{ k_jump };
+        return leading_to( code( k_jump ), at, target );
+    }
 
-        return binary::write_target( out, 1, target - at ) ? std::optional{ out } : std::nullopt;
+    std::optional< std::array< std::uint8_t, k_branch_through_size > > call_through(
+        const binary::c_rva at, const binary::c_rva slot ) {
+        return leading_to( code( 0xFF, 0x15 ), at, slot );
+    }
+
+    std::optional< std::array< std::uint8_t, k_branch_through_size > > jump_through(
+        const binary::c_rva at, const binary::c_rva slot ) {
+        return leading_to( code( 0xFF, 0x25 ), at, slot );
+    }
+
+    std::optional< std::array< std::uint8_t, k_load_through_size > > load_through(
+        const binary::c_rva at, const e_gpr to, const binary::c_rva slot ) {
+        return leading_to( code( k_rex_w | high( to ) << 2U, 0x8B, 0x05 | low( to ) << 3U ), at, slot );
     }
 
     std::optional< std::array< std::uint8_t, k_push_address_size > > push_address(

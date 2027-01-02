@@ -70,6 +70,7 @@ namespace devmp::devirt::judge {
                 // these are places in the protected code
                 given.m_no_return.m_sites.clear( );
                 given.m_inner_entries.clear( );
+                given.m_taken_frames.clear( );
 
                 const auto run{ recovery::run_with( emulator, own, code.m_rva, given, k_max_steps ) };
 
@@ -235,9 +236,7 @@ namespace devmp::devirt::judge {
         if ( !alone )
             return std::unexpected( alone.error( ) );
 
-        auto after{ emulation::c_program::load( alone->m_file ).and_then( [ & ]( const auto& loaded ) {
-            return loaded.with_headers_of( image );
-        } ) };
+        auto after{ image.reloaded( alone->m_file ) };
 
         if ( !after )
             return std::unexpected( std::format( "the file with its code does not load: {}", after.error( ) ) );
@@ -453,7 +452,9 @@ namespace devmp::devirt::judge {
 
                 given.m_no_return     = like.m_given.m_no_return;
                 given.m_inner_entries = like.m_given.m_inner_entries;
-                input.m_given         = std::move( given );
+                given.m_taken_frames  = like.m_given.m_taken_frames;
+                given.forget_numbered_calls( );
+                input.m_given = std::move( given );
             }
 
             out = watch_calls( image, oracles, code.m_rva, inputs );
