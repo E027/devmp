@@ -16,12 +16,13 @@ namespace devmp::devirt::judge {
     /// of an address that a move can change
     inline constexpr std::uint64_t k_moved_by{ 0x12'3457'0000 };
 
-    /// @brief @p image loaded k_moved_by further on, null if it cannot be moved. lives as long as @p image
+    /// @brief @p image loaded k_moved_by further on, and on another computer if it has a loader. only the latter if it
+    ///        cannot be moved, null if neither is possible. lives as long as @p image
     [[nodiscard]] const emulation::c_program* moved( const emulation::c_program& image );
 
     /// @brief the first difference between the new code in @p after and the protected function in @p image when both
-    ///        images are moved. this finds numbers that were taken for addresses, and addresses that were taken for
-    ///        numbers
+    ///        images are moved. this finds numbers that were taken for addresses, addresses that were taken for
+    ///        numbers, and what the function has asked windows itself
     /// @param known the runs in the image that is not moved
     /// @param runs which of @p known to repeat
     /// @param shown see left_over_shown_t, for the image that is not moved

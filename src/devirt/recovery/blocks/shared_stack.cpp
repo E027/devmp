@@ -11,6 +11,7 @@
 #include "arch/calling_convention.hpp"
 #include "arch/registers.hpp"
 #include "devirt/recovery/blocks/machine.hpp"
+#include "devirt/vmprotect/callees.hpp"
 #include "devirt/vmprotect/stack_pointer.hpp"
 #include "emulation/emulator.hpp"
 #include "symbolic/expr/walk.hpp"
@@ -75,8 +76,16 @@ namespace devmp::devirt::recovery::blocks {
     bool c_static_machine::is_saved( const binary::c_address at ) {
         const auto* const cell{ m_now.m_stack.find( at ) };
 
-        return cell != nullptr
-            && ( is_saved( cell->m_source, m_now.m_saved ) || is_saved( in_whole( *cell ).m_source, m_now.m_saved ) );
+        if ( cell == nullptr )
+            return false;
+
+        if ( is_saved( cell->m_source, m_now.m_saved ) || is_saved( in_whole( *cell ).m_source, m_now.m_saved ) )
+            return true;
+
+        // a join may have left the halves of a return address, each as a number of its own
+        const auto word{ number_at( at.align_down( k_word ) ) };
+
+        return word && vmprotect::is_return_address( m_image, binary::c_address{ *word } );
     }
 
     bool c_static_machine::is_saved( const id_t value, const std::set< std::string >& saved ) const {

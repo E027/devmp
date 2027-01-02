@@ -62,9 +62,11 @@ namespace devmp::devirt {
     /// @param vm the section of the VM, to be filled with int3 together with the old bodies, as far as their end is
     ///        known. null if it has to stay, because something still enters it (still_virtual) or because it was never
     ///        seen running (vmprotect::protection_of)
-    /// @note no other section is changed. the VM's stays as well if the loader reads something in it, except for the
-    ///       tables of control flow guard: these are left out and the rest is erased. the exception table is written
-    ///       anew with entries for the new code and without those of erased functions
+    /// @note no other section is changed. the VM's stays as well if windows reads something in it, except for the load
+    ///       configuration and the tables of control flow guard: these are left out and the rest is erased. the
+    ///       exception table is written anew with entries for the new code and without those of erased functions
+    /// @note if the protector's loader has to run first (c_program::loader), the import table is written anew. that
+    ///       loader goes together with the VM: the program then starts at its own entry point
     [[nodiscard]] std::expected< rebuilt_t, std::string > rebuild(
         const binary::pe::c_file&        file,
         const emulation::c_program&      image,

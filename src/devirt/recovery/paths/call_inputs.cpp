@@ -290,7 +290,7 @@ namespace devmp::devirt::recovery {
 
             if ( !e.m_of_thread
                  && !is_constant( image, e.m_at, e.m_size )
-                 && !image.finds_thread_variables( e.m_at, e.m_size ) )
+                 && !image.is_set_by_system( e.m_at, e.m_size ) )
                 place_in_memory( arena, run, e, calls, value, given );
 
             return;

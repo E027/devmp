@@ -83,6 +83,45 @@ namespace devmp::devirt::vmprotect {
             std::set< binary::c_address > m_path{ };
         };
 
+        /// @brief follows a run into the VM. a hidden reference to an import goes through the same section, and that
+        ///        does not count
+        class c_vm_watch {
+        public:
+            c_vm_watch( const emulation::c_program& image, const binary::pe::section_t& vm )
+                : m_image{ image },
+                  m_vm{ vm } {}
+
+            /// @brief whether the run is in the VM at @p step, the one after the last that was asked for
+            [[nodiscard]] bool is_in_vm( const emulation::step_t& step ) {
+                if ( m_import != nullptr && !is_back( step ) )
+                    return false;
+
+                m_import = nullptr;
+
+                if ( m_image.section_of( step.m_address ) == &m_vm )
+                    return true;
+
+                // it is a call, and the last byte of the reference is not part of it
+                if ( const auto last{ m_image.rva_of( step.m_address + ( step.m_length - 1U ) ) } ) {
+                    m_import = m_image.hidden_reference_at( *last );
+                    m_rsp    = step.rsp( );
+                }
+
+                return false;
+            }
+
+        private:
+            /// @brief whether @p step is behind the reference. one in place of a jump returns to the caller
+            [[nodiscard]] bool is_back( const emulation::step_t& step ) const {
+                return m_image.rva_of( step.m_address ) == m_import->end( ) || step.rsp( ) > m_rsp;
+            }
+
+            const emulation::c_program&          m_image;
+            const binary::pe::section_t&         m_vm;
+            const emulation::hidden_reference_t* m_import{ }; ///< the one it goes through, null for none
+            binary::c_address                    m_rsp{ };    ///< before that one
+        };
+
         /// @brief whether @p steps, which may be cut off, only get into @p vm inside of a call that comes back. then
         ///        the called function is the virtual one. the calls of a stub into the VM do not come back
         [[nodiscard]] bool only_calls_into(
@@ -93,6 +132,7 @@ namespace devmp::devirt::vmprotect {
             };
 
             std::vector< open_t > open{ };
+            c_vm_watch            watch{ image, vm };
             auto                  was_in_vm{ false };
 
             for ( std::size_t i{ }; i < steps.size( ); ++i ) {
@@ -104,7 +144,7 @@ namespace devmp::devirt::vmprotect {
                      } ) )
                     return true;
 
-                was_in_vm = was_in_vm || image.section_of( step.m_address ) == &vm;
+                was_in_vm = was_in_vm || watch.is_in_vm( step );
 
                 if ( was_in_vm )
                     continue;
@@ -127,11 +167,12 @@ namespace devmp::devirt::vmprotect {
             const binary::c_rva            head,
             const emulation::c_steps_view& steps ) {
             const auto is_taken_away{ has_lost_its_code( image, head ) };
+            c_vm_watch watch{ image, vm };
 
             for ( std::size_t i{ }; i < steps.size( ); ++i ) {
                 const auto step{ steps[ i ] };
 
-                if ( image.section_of( step.m_address ) == &vm )
+                if ( watch.is_in_vm( step ) )
                     return i;
 
                 // another function, which may be virtual while this one is not. a piece left by the protector is no

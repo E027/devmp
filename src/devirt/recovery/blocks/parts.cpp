@@ -179,6 +179,7 @@ namespace devmp::devirt::recovery::blocks {
                      .m_value    = is_fixed( v ) ? v : k_none,
                      .m_foreign  = is_foreign( v, state ),
                      .m_saved    = m_machine.is_saved( v, state.m_saved ),
+                     .m_taken    = is_taken( v, state ),
                      .m_bytes    = bytes_in( v, state ) };
 
         std::ignore = point( part, v, state );
@@ -277,6 +278,12 @@ namespace devmp::devirt::recovery::blocks {
         return !is_garbage_value( v ) && m_machine.is_foreign( v, state.m_foreign );
     }
 
+    bool c_parts::is_taken( const id_t v, const state_t& state ) {
+        const auto size{ state.m_reserve.m_size };
+
+        return v != k_none && size != k_none && v == m_demanded.whole( size );
+    }
+
     bool c_parts::know_less( part_t& p, const id_t v, const state_t& state ) {
         const auto bytes{ std::max( p.m_bytes, bytes_in( v, state ) ) };
 
@@ -322,6 +329,10 @@ namespace devmp::devirt::recovery::blocks {
         auto& p{ block.m_parts[ k ] };
 
         const auto is_less{ know_less( p, v, state ) };
+        const auto is_size_lost{ p.m_taken && !is_taken( v, state ) };
+
+        if ( is_size_lost )
+            p.m_taken = false;
 
         // it is a variable too if one path has a value and another one has garbage. the code that reads it was not
         // reached from there
@@ -332,7 +343,7 @@ namespace devmp::devirt::recovery::blocks {
         }
 
         // nothing else is looked at as long as the value is known
-        return is_less && p.m_value == k_none ? std::optional{ e_news::facts } : std::nullopt;
+        return is_size_lost || ( is_less && p.m_value == k_none ) ? std::optional{ e_news::facts } : std::nullopt;
     }
 
     std::optional< e_news > c_parts::absorb( block_t& block, const state_t& state ) {
@@ -371,6 +382,7 @@ namespace devmp::devirt::recovery::blocks {
             if ( known == block.m_parts.end( ) ) {
                 p.m_value = k_none;
                 p.m_bytes = k_word;
+                p.m_taken = false;
 
                 block.m_parts.push_back( p );
             }
@@ -433,6 +445,9 @@ namespace devmp::devirt::recovery::blocks {
             if ( p.m_bytes < l.m_size )
                 s.m_known.emplace( above( v, p.m_bytes ), 0 );
         }
+
+        if ( p.m_taken )
+            s.m_reserve.m_size = v;
 
         const auto at{ static_cast< std::size_t >( l.m_at ) };
 

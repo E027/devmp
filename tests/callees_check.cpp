@@ -33,6 +33,10 @@ namespace devmp::tests {
         constexpr std::uint32_t k_quiet{ k_text + 0x50 };  ///< and one that does not
         constexpr std::uint32_t k_asked{ k_text + 0x60 };  ///< one that writes rax, for k_report to call
 
+        // pointers to k_report
+        constexpr std::uint32_t k_constant{ k_imports + 0x800 };
+        constexpr std::uint32_t k_variable{ k_data + 0x800 };
+
         /// @brief unwind data with one step in the prologue (UNWIND_CODE), and the flags
         struct prologue_t {
             std::uint8_t m_end{ 4 };     ///< of its instruction
@@ -267,6 +271,8 @@ namespace devmp::tests {
 
             auto file{ program( text ) };
 
+            put( file, k_constant, k_base + k_report );
+            put( file, k_variable, k_base + k_report );
             put( file, k_table, listed );
             put( file, k_table + 4,
                  listed + static_cast< std::uint32_t >( listed == k_text ? code.size( ) : report.size( ) ) );
@@ -413,6 +419,31 @@ namespace devmp::tests {
 
             expect_true( "one that answers", is_called( { 0x8B, 0xC1, 0xC3 } ) );          // mov eax, ecx; ret
             expect_true( "one that reads rax first", !is_called( { 0x03, 0xC1, 0xC3 } ) ); // add eax, ecx; ret
+
+            const bytes_t passes_on{ 0xFF, 0xE0 }; // jmp rax
+            bytes_t       constant{ };
+            bytes_t       variable{ };
+            bytes_t       reads{ };
+            bytes_t       calls{ 0x48, 0x83, 0xEC, 0x28 };                     // sub rsp, 28h
+            bytes_t       sets_it{ 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0xC1 }; // and mov rax, rcx
+
+            to( constant, { 0xFF, 0x25 }, k_constant ); // jmp [ constant ]
+            to( variable, { 0xFF, 0x25 }, k_variable );
+            to( reads, { 0x48, 0x39, 0x0D }, k_constant ); // cmp [ constant ], rcx
+            plain( reads, { 0x8B, 0xC1, 0xC3 } );          // mov eax, ecx; ret
+
+            for ( auto* const one : { &calls, &sets_it } ) {
+                to( *one, { 0xFF, 0x15 }, k_constant );          // call [ constant ]
+                plain( *one, { 0x48, 0x83, 0xC4, 0x28, 0xC3 } ); // add rsp, 28h; ret
+            }
+
+            expect_true( "one that jumps to where rax says", !is_called( passes_on ) );
+            expect_true( "one that gets to such code by a pointer", !is_called( constant, k_report, passes_on ) );
+            expect_true( "one that gets to a function by it", is_called( constant ) );
+            expect_true( "one that only reads it", is_called( reads, k_report, passes_on ) );
+            expect_true( "a variable may point to any function", is_called( variable, k_report, passes_on ) );
+            expect_true( "one that calls it and leaves rax to its caller", !is_called( calls, k_text, passes_on ) );
+            expect_true( "one that calls it with rax set", is_called( sets_it, k_text, passes_on ) );
         }
 
         /// @brief whether a function whose frame is made by a call of @p helper, which the exception table does not
@@ -938,8 +969,12 @@ namespace devmp::tests {
             };
 
             bytes_t into_vm{ };
+            bytes_t by_a_call{ };
 
             to( into_vm, { 0xE9 }, k_vm_code );
+            to( by_a_call, { 0xE8 }, k_vm_code );
+
+            by_a_call.push_back( 0xC3 );
 
             const std::vector< case_t > cases{
                 { "none on the stack", { 0x8B, 0xC1, 0xC3 }, 4 },                        // mov eax, ecx; ret
@@ -950,6 +985,7 @@ namespace devmp::tests {
                 { "any of them", { 0x8B, 0x44, 0xCC, 0x28, 0xC3 }, std::nullopt }, // mov eax, [ rsp + rcx * 8 + 28h ]
                 { "through a pointer", { 0xFF, 0xE1 }, std::nullopt },             // jmp rcx
                 { "in the VM", into_vm, std::nullopt },
+                { "in the VM, which a call leads into", by_a_call, std::nullopt },
                 // sub rsp, 38h; mov eax, [ rsp + 60h ]; add rsp, 38h; ret
                 { "past a frame", { 0x48, 0x83, 0xEC, 0x38, 0x8B, 0x44, 0x24, 0x60, 0x48, 0x83, 0xC4, 0x38, 0xC3 }, 5 },
                 // sub rsp, 38h; mov eax, [ rsp + rcx * 4 + 20h ]; add rsp, 38h; ret
@@ -1003,6 +1039,40 @@ namespace devmp::tests {
                         && devirt::vmprotect::c_callees{ *image }.arguments_of( image->address_of( k_function ) )
                                == taken );
             }
+        }
+
+        /// @brief a call into the middle of a listed function: compiled code has none, the way into the VM does
+        void check_arguments_past_a_piece( ) {
+            constexpr std::uint32_t k_middle{ k_report + 4 };
+
+            // call middle; mov eax, [ rsp + 28h ]; ret
+            bytes_t calls_middle{ };
+
+            to( calls_middle, { 0xE8 }, k_middle );
+            plain( calls_middle, { 0x8B, 0x44, 0x24, 0x28, 0xC3 } );
+
+            // sub rsp, 28h; call function; mov eax, [ rsp + 50h ]; add rsp, 28h; ret
+            bytes_t calls_begin{ 0x48, 0x83, 0xEC, 0x28 };
+
+            to( calls_begin, { 0xE8 }, k_report );
+            plain( calls_begin, { 0x8B, 0x44, 0x24, 0x50, 0x48, 0x83, 0xC4, 0x28, 0xC3 } );
+
+            const auto taken{ []( const bytes_t& first, const std::uint32_t into_vm ) {
+                // ret up to the place that goes on in the VM
+                bytes_t text( into_vm - k_text, 0xC3 );
+
+                to( text, { 0xE8 }, k_vm_code );
+
+                const auto image{ emulation::c_program::load(
+                    two_with_frames( first, { text.begin( ) + ( k_report - k_text ), text.end( ) } ) ) };
+
+                return image ? devirt::vmprotect::c_callees{ *image }.arguments_of( image->address_of( k_function ) )
+                             : std::nullopt;
+            } };
+
+            expect_true( "arguments: a piece that goes into the VM", !taken( calls_middle, k_middle ) );
+            expect_true( "arguments: a piece that comes back", taken( calls_middle, k_middle + 1 ) == 5 );
+            expect_true( "arguments: a virtual function is called", taken( calls_begin, k_report ) == 5 );
         }
 
         /// @brief one entry of the exception table
@@ -1725,6 +1795,7 @@ namespace devmp::tests {
         check_goes_on( );
         check_return_address( );
         check_arguments( );
+        check_arguments_past_a_piece( );
         check_kept( );
         check_gives_second( );
         check_unread( );

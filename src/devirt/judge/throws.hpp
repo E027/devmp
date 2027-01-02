@@ -21,4 +21,9 @@ namespace devmp::devirt::judge {
     [[nodiscard]] std::optional< binary::c_address > undescribed_passage(
         const emulation::c_program& image, std::span< const known_run_t > runs, bool passes );
 
+    /// @brief a return address in another function around a call in @p runs that handles exceptions. code made from the
+    ///        runs has that function as a part of it, without its handlers. none if there is no such call
+    [[nodiscard]] std::optional< binary::c_address > handling_part(
+        const emulation::c_program& image, std::span< const known_run_t > runs );
+
 } // namespace devmp::devirt::judge

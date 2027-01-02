@@ -195,6 +195,8 @@ namespace devmp::devirt::recovery::blocks {
 
         [[nodiscard]] bool is_code( binary::c_address address ) const;
 
+        [[nodiscard]] const emulation::c_program& image( ) const noexcept { return m_image; }
+
         /// @brief the stack pointer. the path cannot go on if that is no number
         [[nodiscard]] binary::c_address rsp( );
 
@@ -231,6 +233,10 @@ namespace devmp::devirt::recovery::blocks {
         void call( const arch::x64::instruction_t& dec ) override;
         void ret( std::int64_t extra ) override;
         void unmodelled( const arch::x64::instruction_t& dec ) override;
+
+        /// @brief @p cell as one of the value it is a piece of: a saved register may be read and written again
+        ///        together with bytes beside it
+        [[nodiscard]] arch::x64::byte_cell_t in_whole( const arch::x64::byte_cell_t& cell );
 
     private:
         /// @brief what matters about a section of the image
@@ -362,7 +368,11 @@ namespace devmp::devirt::recovery::blocks {
 
         /// @brief keeps @p dec as an instruction: an effect that computes new symbols. returns false if that is not
         ///        possible, then nothing has changed
-        [[nodiscard]] bool compute( const arch::x64::instruction_t& dec );
+        bool compute( const arch::x64::instruction_t& dec );
+
+        /// @brief runs cpuid like the emulator does, for the reason given at load_of_loader. false if the program has
+        ///        no loader or it is not known what is asked
+        [[nodiscard]] bool answer_cpuid( );
 
         /// @brief whether @p dec shuffles bytes by an unknown index. as an expression each of them is a choice of 16
         [[nodiscard]] bool chooses_bytes( const arch::x64::instruction_t& dec );
@@ -404,6 +414,12 @@ namespace devmp::devirt::recovery::blocks {
 
         /// @brief a read from a fixed address outside of the stack
         [[nodiscard]] symbolic::id_t load_image( std::uint64_t at, std::uint8_t size );
+
+        /// @brief a read from a place outside the image where only the VM looks if the program has a loader: the notes
+        ///        which that has made there, and the build number of windows. none for any other address
+        /// @note the VM compares what it finds on the computer with these notes, and computes its keys from both. so it
+        ///       is constant here. if the function itself depends on the computer, the judge sees that on another one
+        [[nodiscard]] std::optional< symbolic::id_t > load_of_loader( symbolic::id_t address, std::uint8_t size );
 
         /// @brief a read from any other memory. gives what is known to be there without reading it again
         [[nodiscard]] symbolic::id_t load_outside( symbolic::id_t address, std::uint8_t size );
@@ -456,10 +472,6 @@ namespace devmp::devirt::recovery::blocks {
 
         /// @brief whether the byte at @p at belongs to something kept for later. a called function does not change it
         [[nodiscard]] bool is_saved( binary::c_address at );
-
-        /// @brief the same byte, as one of the value it is a piece of: a saved register may be read and written again
-        ///        together with bytes beside it
-        [[nodiscard]] arch::x64::byte_cell_t in_whole( const arch::x64::byte_cell_t& cell );
 
         /// @brief somebody gets an address at @p place, so the stack is shared from there on. what is known to be in
         ///        that part is written to memory
@@ -667,7 +679,6 @@ namespace devmp::devirt::recovery::blocks {
         const emulation::c_program& m_image;
         vmprotect::c_callees*       m_callees{ };
         std::vector< section_t >    m_sections{ };
-        std::set< binary::c_rva >   m_slots{ }; ///< in which the addresses of imported functions are
 
         // the function
         binary::c_address             m_entry{ };
@@ -702,6 +713,7 @@ namespace devmp::devirt::recovery::blocks {
         std::set< binary::c_address >                     m_returns{ };
         std::unordered_map< std::string, read_t >         m_reads{ };  ///< by the symbol of the value
         std::unordered_map< std::string, symbolic::id_t > m_chosen{ }; ///< see chosen_places
+        std::set< symbolic::id_t >                        m_builds{ }; ///< where the PEB has the build of windows
         bool                                              m_forgets_addresses{ };
         bool                                              m_refuses_call{ };
 

@@ -16,6 +16,10 @@ namespace devmp::emulation::layout {
     inline constexpr std::uint64_t     k_stack_size{ 0x100000 };
     inline constexpr binary::c_address k_other_stack_base{ 0x0000'5A31'2800'0000 }; ///< with e_call_mode::elsewhere
 
+    /// system DLLs. below the stubs, and so near that the rva of every export is positive and fits into 32 bits
+    inline constexpr binary::c_address k_modules{ 0x0000'7FEF'C000'0000 };
+    inline constexpr std::uint64_t     k_modules_size{ 0x4000'0000 };
+
     inline constexpr binary::c_address k_teb{ 0x0000'7FF0'1000'0000 };
 
     /// pointers to the thread variables of each image, then the variables
@@ -25,10 +29,9 @@ namespace devmp::emulation::layout {
     inline constexpr binary::c_address k_return{ 0x0000'7FF0'2000'0000 }; ///< a page of hlt, every call returns there
     inline constexpr binary::c_address k_handler_return{ k_return + 0x800 }; ///< where an exception handler returns to
     inline constexpr binary::c_address k_scratch{ 0x0000'7FF0'3000'0000 };   ///< buffers given to a call
-    inline constexpr binary::c_address k_modules{ 0x0000'7FF0'3100'0000 };   ///< system DLLs, below the stubs
     inline constexpr binary::c_address k_stubs{ 0x0000'7FF0'4000'0000 };     ///< imported functions are bound here
     inline constexpr std::uint64_t     k_stub_stride{ 0x10 };
-    inline constexpr std::size_t       k_max_stubs{ 0x4000 };
+    inline constexpr std::size_t       k_max_stubs{ 0x40000 };
     inline constexpr binary::c_address k_lent_functions{ 0x0000'7FF0'4100'0000 }; ///< those a run gets pointers to
 
     /// destructors, filters and handlers run for an exception return here

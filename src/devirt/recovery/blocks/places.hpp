@@ -86,6 +86,7 @@ namespace devmp::devirt::recovery::blocks {
 
         bool m_foreign{ }; ///< a value of the program on all paths, see context_t::m_foreign
         bool m_saved{ };   ///< something kept for later on all paths, see context_t::m_saved
+        bool m_taken{ };   ///< reserve_t::m_size on all paths
 
         /// how many of the low bytes can be other than 0. a jump table needs to know how large its index may be
         std::uint8_t m_bytes{ sizeof( std::uint64_t ) };

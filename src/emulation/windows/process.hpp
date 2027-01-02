@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <map>
 #include <optional>
 #include <span>
@@ -40,19 +41,28 @@ namespace devmp::emulation::windows {
     /// @brief a module's name the way the loader compares it: no directory, lower case, ".dll" if it has no extension
     [[nodiscard]] std::string module_key( std::string name );
 
-    /// @brief the system DLL with that key (see module_key) from this computer, none if there is no such file
-    [[nodiscard]] std::optional< binary::pe::c_image > system_dll( const std::string& key );
+    /// @brief the DLL with that key (see module_key) as @p program gets it, or any program if that is empty. none if
+    ///        windows finds no such file
+    [[nodiscard]] std::optional< binary::pe::c_image > dll_of(
+        const std::filesystem::path& program, const std::string& key );
 
     /// @brief a Windows process around an image, as far as the code in it can tell: TEB and PEB, module lists, a heap,
-    ///        exports of system DLLs, system calls and exceptions
+    ///        exports of DLLs, system calls and exceptions
     /// @note no code of Windows runs. a module here is an image with nothing but exports, and these are stubs: whoever
     ///       gets to one is answered by api( ). a call without an answer ends the run, nothing is made up silently
     class c_process {
     public:
         /// @brief maps @p image. its imports are bound to the first stubs already, and @p bound says in this order what
         ///        they are. both references must outlive the process
+        /// @param program the path of its file, which decides what DLLs it gets
+        /// @param other_windows see computer_t
         /// @note throws std::runtime_error if something cannot be mapped
-        c_process( c_machine& machine, const binary::pe::c_image& image, std::vector< function_t > bound );
+        c_process(
+            c_machine&                 machine,
+            const binary::pe::c_image& image,
+            std::vector< function_t >  bound,
+            std::filesystem::path      program       = { },
+            bool                       other_windows = false );
 
         c_process( const c_process& )            = delete;
         c_process& operator=( const c_process& ) = delete;
@@ -82,6 +92,14 @@ namespace devmp::emulation::windows {
 
         /// @brief whether it is mapped, or the image imports from it
         [[nodiscard]] bool has_module( const std::string& key ) const;
+
+        /// @brief see dll_of
+        [[nodiscard]] std::optional< binary::pe::c_image > dll( const std::string& key ) const {
+            return dll_of( m_program, key );
+        }
+
+        /// @brief keys of the modules without a file, which seem to export nothing
+        [[nodiscard]] const std::vector< std::string >& missing( ) const noexcept { return m_missing; }
 
         /// @brief key of the module with that handle
         [[nodiscard]] std::optional< std::string > module_at( std::uint64_t handle ) const;
@@ -138,6 +156,8 @@ namespace devmp::emulation::windows {
 
         c_machine&                 m_machine;
         const binary::pe::c_image& m_image;
+        std::filesystem::path      m_program;
+        bool                       m_other_windows;
         std::vector< function_t >  m_functions; ///< by stub
         std::size_t                m_bound;
         c_api                      m_api{ };
@@ -147,11 +167,13 @@ namespace devmp::emulation::windows {
 
         std::map< std::pair< std::string, std::string >, binary::c_address > m_stub_of{ }; ///< by module key and name
         std::vector< std::string >                                           m_modules{ }; ///< keys, in load order
+        std::vector< std::string >                                           m_missing{ };
         std::map< std::uint32_t, std::string >                               m_system_calls{ };
         std::vector< range_t >                                               m_mapped{ }; ///< modules and views
         std::map< std::uint64_t, std::string >                               m_handles{ };
         std::uint64_t                                                        m_last_handle{ 0x100 };
         binary::c_address                                                    m_next_view;
+        binary::c_address                                                    m_heap_begin;
         binary::c_address                                                    m_heap_next;
         std::uint64_t                                                        m_last_error{ };
     };

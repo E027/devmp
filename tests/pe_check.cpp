@@ -562,6 +562,171 @@ namespace devmp::tests {
             expect_true( "a name past 32 bits is not at the image's start", !imported( k_one, 0xFFFF'FFFF ) );
         }
 
+        /// @brief a table written by the editor reads like one that a linker has made
+        void import_table( ) {
+            constexpr std::uint32_t k_slot{ sizeof( std::uint64_t ) };
+            constexpr std::uint32_t k_start{ k_text + 1 };
+
+            const auto file{ binary::pe::c_file::parse( plain_file( ) ) };
+
+            if ( !file )
+                return;
+
+            binary::pe::c_editor before{ *file, arch::x64::k_int3 };
+            const auto           slots{ before.next_section( ) };
+
+            expect_true(
+                "a section for the slots",
+                before.append_section( ".idata", bytes_t( 8UZ * k_slot ), binary::pe::k_read ).has_value( ) );
+
+            binary::pe::c_editor edit{ *binary::pe::c_file::parse( std::move( before ).finish( ) ), arch::x64::k_int3 };
+
+            expect_true(
+                "a section for the table", edit.append_section( ".table", { 1 }, binary::pe::k_read ).has_value( ) );
+
+            // one DLL comes twice, because its slots are not in one row
+            const std::vector< binary::pe::import_t > first{ { "a.dll", "one", slots },
+                                                             { "a.dll", "#7", slots + k_slot },
+                                                             { "b.dll", "two", slots + 2 * k_slot },
+                                                             { "a.dll", "three", slots + 4 * k_slot } };
+            const std::vector< binary::pe::import_t > more{ { "c.dll", "four", slots + 6 * k_slot } };
+
+            expect_true( "a table", edit.write_imports( first, false ).has_value( ) );
+
+            edit.set_entry( c_rva{ k_start } );
+
+            const auto written{ std::move( edit ).finish( ) };
+            const auto once{ binary::pe::c_file::parse( written ) };
+
+            if ( !once ) {
+                expect_true( once.error( ), false );
+                return;
+            }
+
+            const auto image{ binary::pe::c_image::map( *once ) };
+
+            expect_true( "the imports are read back", image.imports( ) == first );
+            expect_true( "another entry point", image.entry( ) == c_rva{ k_start } );
+
+            // windows passes over an entry whose first slot is zero
+            for ( const auto& i : first )
+                expect_true(
+                    std::format( "the slot of {} is filled", i.m_name ),
+                    image.read< std::uint64_t >( i.m_slot_rva ).value_or( 0 ) != 0 );
+
+            expect_true(
+                "a number is no name",
+                image.read< std::uint64_t >( slots + k_slot ) == ( std::uint64_t{ 1 } << 63U | 7U ) );
+
+            binary::pe::c_editor again{ *once, arch::x64::k_int3 };
+
+            expect_true( "another section", again.append_section( ".more", { 1 }, binary::pe::k_read ).has_value( ) );
+            expect_true( "a longer table", again.write_imports( more, true ).has_value( ) );
+
+            const auto twice{ binary::pe::c_file::parse( std::move( again ).finish( ) ) };
+            auto       all{ first };
+
+            all.append_range( more );
+
+            expect_true( "what was there comes first", twice && binary::pe::c_image::map( *twice ).imports( ) == all );
+        }
+
+        /// @brief the headers of a file without room for another section become longer, and everything behind them
+        ///        moves in the file
+        void header_room( ) {
+            constexpr std::uint32_t k_headers{ 0x200 }; ///< the table of three sections ends there
+            constexpr std::uint32_t k_longer{ 0x400 };
+            constexpr std::size_t   k_added{ 7 };
+            constexpr std::uint32_t k_symbols{ 0x900 };
+
+            const auto with_room{ []( const bytes_t& bytes ) {
+                return binary::pe::with_header_room( *binary::pe::c_file::parse( bytes ), k_added );
+            } };
+
+            // as plain_file, the sections right behind the headers
+            auto       packed{ plain_file( ) };
+            const auto text{ static_cast< std::ptrdiff_t >( k_text ) };
+
+            packed.erase( packed.begin( ) + k_headers, packed.begin( ) + text );
+
+            packed = with_headers( std::move( packed ), []( auto& nt ) {
+                nt.m_optional.m_headers_size = k_headers;
+                nt.m_file.m_symbol_table     = k_symbols;
+            } );
+
+            const auto table{ binary::pe::c_file::parse( plain_file( ) )->section_table_at( ) };
+
+            for ( std::size_t i{ }; i < 3; ++i ) {
+                const auto at{ table
+                               + i * sizeof( binary::windows::pe_section_header_t )
+                               + offsetof( binary::windows::pe_section_header_t, m_raw_pointer ) };
+
+                put( packed, at, binary::read< std::uint32_t >( packed, at ).value_or( 0 ) - ( k_text - k_headers ) );
+            }
+
+            const auto before{ binary::pe::c_file::parse( packed ) };
+
+            expect_true( "a file with short headers", before.has_value( ) );
+
+            if ( !before )
+                return;
+
+            const auto longer{ with_room( packed ) };
+
+            expect_equal( "room is made", longer ? "" : longer.error( ), "" );
+
+            if ( !longer )
+                return;
+
+            expect_true( "in the headers", longer->headers_size( ) == k_longer );
+            expect_true( "the file grows by that", longer->bytes( ).size( ) == packed.size( ) + k_longer - k_headers );
+
+            const auto was{ binary::pe::c_image::map( *before ) };
+            const auto is{ binary::pe::c_image::map( *longer ) };
+
+            expect_true(
+                "the same in memory",
+                std::ranges::equal( was.mapped( ).subspan( k_text ), is.mapped( ).subspan( k_text ) ) );
+            expect_true( "another section fits", [ & ] {
+                binary::pe::c_editor edit{ *longer, arch::x64::k_int3 };
+
+                return edit.append_section( ".new", { 1 }, binary::pe::k_read ).has_value( );
+            }( ) );
+            const auto headers{
+                binary::read< binary::windows::pe_nt_headers64_t >( longer->bytes( ), longer->headers_at( ) ) };
+
+            expect_true(
+                "the symbols have moved with it",
+                headers && headers->m_file.m_symbol_table == k_symbols + k_longer - k_headers );
+
+            const auto enough{ with_room( plain_file( ) ) };
+
+            expect_true( "one with enough stays as it is", enough && enough->bytes( ) == plain_file( ) );
+        }
+
+        /// @brief the last section ends where it is told to, in the file and not in memory
+        void shorter_last_section( ) {
+            constexpr std::uint32_t k_used{ 0x210 };
+
+            const auto file{ binary::pe::c_file::parse( plain_file( ) ) };
+
+            if ( !file )
+                return;
+
+            binary::pe::c_editor edit{ *file, arch::x64::k_int3 };
+
+            edit.shorten_last_section( c_rva{ k_other + k_used } );
+
+            const auto bytes{ std::move( edit ).finish( ) };
+            const auto made{ binary::pe::c_file::parse( bytes ) };
+
+            expect_true( "the file ends with it", bytes.size( ) == k_other + 0x400 );
+            expect_true(
+                "its memory is as large as before", made
+                                                        && made->sections( ).back( ).m_raw_size == 0x400
+                                                        && made->sections( ).back( ).m_virtual_size == k_section_size );
+        }
+
         /// @brief the headers have room for as many sections as fit in them, and then for none
         void room_in_the_headers( ) {
             const auto file{ binary::pe::c_file::parse( plain_file( ) ) };
@@ -627,7 +792,7 @@ namespace devmp::tests {
 
             auto bytes{ file_of( { 0xC3 }, 0, { 0xC3 } ) };
 
-            const pe_export_directory_t table{ .m_function_count = 4, .m_functions = k_functions };
+            const pe_export_directory_t table{ .m_ordinal_base = 7, .m_function_count = 4, .m_functions = k_functions };
             const std::array            functions{ k_text + 0x10, 0U, k_forwarded, k_text + 0x20 };
             constexpr std::size_t       k_directory{
                 0x80 + offsetof( binary::windows::pe_nt_headers64_t, m_optional.m_directories ) };
@@ -638,7 +803,16 @@ namespace devmp::tests {
 
             const auto image{ binary::pe::c_image::map( *binary::pe::c_file::parse( bytes ) ) };
 
-            expect_true( "none has a name", image.exports( ).empty( ) );
+            const auto exports{ image.exports( ) };
+
+            expect_equal(
+                "named by their numbers",
+                std::ranges::fold_left(
+                    exports, std::string{ },
+                    []( const std::string& all, const auto& e ) { return all + e.m_name + ( e.m_rva ? " " : "- " ); } ),
+                "#7 #9- #10 " );
+            expect_true( "found by number", image.export_rva( "#10" ) == c_rva{ k_text + 0x20 } );
+            expect_true( "a number without a function", !image.export_rva( "#8" ) && !image.export_rva( "#6" ) );
             expect_true(
                 "exported by number",
                 image.exported_functions( ) == std::vector{ c_rva{ k_text + 0x10 }, c_rva{ k_text + 0x20 } } );
@@ -737,7 +911,7 @@ namespace devmp::tests {
             if ( !image )
                 return;
 
-            for ( const auto& [ name, rva ] : image->exports( ) ) {
+            for ( const auto& [ name, ordinal, rva ] : image->exports( ) ) {
                 if ( image->export_rva( name ) != rva )
                     expect_true( name + ": one answer by name and in the list", false );
 
@@ -746,9 +920,13 @@ namespace devmp::tests {
                     continue;
                 }
 
-                const auto at{ reinterpret_cast< std::uintptr_t >( GetProcAddress( module, name.c_str( ) ) ) };
+                const auto address{ [ module ]( const char* const which ) {
+                    return reinterpret_cast< std::uintptr_t >( GetProcAddress( module, which ) );
+                } };
+                const auto at{ reinterpret_cast< std::uintptr_t >( module ) + rva->value( ) };
 
-                if ( at == reinterpret_cast< std::uintptr_t >( module ) + rva->value( ) )
+                if ( address( MAKEINTRESOURCEA( ordinal ) ) == at
+                     && ( name.starts_with( '#' ) || address( name.c_str( ) ) == at ) )
                     ++same;
                 else
                     expect_true( name + ": the system's address", false );
@@ -850,6 +1028,9 @@ namespace devmp::tests {
         short_headers( );
         room_in_the_headers( );
         imports( );
+        import_table( );
+        header_room( );
+        shorter_last_section( );
         exports_by_number( );
         functions_in_one_another( );
         functions_across_sections( );

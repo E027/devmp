@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <ranges>
 #include <string_view>
-#include <utility>
+#include <tuple>
 
 #include "arch/x64/branches.hpp"
 
@@ -37,13 +37,23 @@ namespace devmp::devirt::vmprotect {
         return s != nullptr && is_protector_code( *s );
     }
 
+    bool is_of_protector( const emulation::c_program& image, const binary::pe::section_t& s ) {
+        return !has_usual_name( s )
+            && std::ranges::any_of( image.sections( ), [ & ]( const binary::pe::section_t& other ) {
+                   return is_protector_code( other ) && other.m_rva <= s.m_rva;
+               } );
+    }
+
+    bool is_vm_or_loader(
+        const emulation::c_program& image, const binary::pe::section_t& vm, const binary::pe::section_t& s ) {
+        return &s == &vm || ( image.loader( ) != nullptr && s.contains( image.entry( ) ) );
+    }
+
     bool holds_variables( const emulation::c_program& image, const binary::pe::section_t& s ) {
         if ( has_usual_name( s ) )
             return s.writable( );
 
-        return s.variable( ) && std::ranges::none_of( image.sections( ), [ & ]( const binary::pe::section_t& other ) {
-                   return is_protector_code( other ) && other.m_rva < s.m_rva;
-               } );
+        return s.variable( ) && !is_of_protector( image, s );
     }
 
     const binary::pe::section_t* identify_vm_section( const emulation::c_program& image ) {
@@ -63,9 +73,10 @@ namespace devmp::devirt::vmprotect {
                              return is_protector_code( s );
                          } ) };
 
-        // a packed file has a second one for its loader and the packed data, but the program only calls into the VM's
+        // the loader has a section of its own, if there is one, and the file starts there. the program does not call
+        // into it, but in many megabytes of code enough bytes look as if it did
         const auto best{ std::ranges::max_element( candidates, { }, [ & ]( const binary::pe::section_t& s ) {
-            return std::pair{ branches_into( s ), s.m_virtual_size };
+            return std::tuple{ !s.contains( image.entry( ) ), branches_into( s ), s.m_virtual_size };
         } ) };
 
         return best != candidates.end( ) ? &*best : nullptr;

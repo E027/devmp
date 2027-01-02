@@ -193,8 +193,11 @@ namespace devmp::emulation::windows {
             for ( const auto& i : image.imports( ) )
                 bound.push_back( { i.m_dll, i.m_name } );
 
-            c_machine machine{ { .m_mode = e_mode::count_blocks, .m_cycles_per_step = k_cycles_per_block } };
-            c_process process{ machine, image.pe( ), std::move( bound ) };
+            c_machine machine{ { .m_mode            = e_mode::count_blocks,
+                                 .m_cycles_per_step = k_cycles_per_block,
+                                 .m_computer        = options.m_computer } };
+            c_process process{ machine, image.pe( ), std::move( bound ), options.m_program,
+                               options.m_computer.m_other_windows };
 
             process.api( ).on_unknown( &stand_in );
             process.enter( );
@@ -208,8 +211,13 @@ namespace devmp::emulation::windows {
                   .m_until     = layout::k_return,
                   .m_max_steps = options.m_max_steps } ) };
 
-            if ( auto why{ wrong( r, process, machine.steps_run( ) ) }; !why.empty( ) )
+            if ( auto why{ wrong( r, process, machine.steps_run( ) ) }; !why.empty( ) ) {
+                // whatever goes wrong is a consequence of that
+                for ( const auto& dll : process.missing( ) )
+                    why = std::format( "{} is neither next to the program nor in Windows; {}", dll, why );
+
                 return std::unexpected( with_log( std::move( why ), process.log( ) ) );
+            }
 
             std::vector< std::uint8_t > memory( image.size( ) );
 

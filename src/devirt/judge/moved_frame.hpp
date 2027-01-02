@@ -28,8 +28,8 @@ namespace devmp::devirt::judge {
     /// @note a frame moves as a whole, with a few exceptions. stack memory of a variable size
     ///       (calling_input_t::m_taken) has its own distance, together with the arguments passed below it. the rest of
     ///       the frame begins at its end, so an address there may have either distance. every recursive call has a
-    ///       frame with its own distance, and so does the home area of its arguments. what belongs to the caller of the
-    ///       function moves with the stack
+    ///       frame with its own distance, and so does the home area of its arguments. such a memory may be in the frame
+    ///       of any of them. what belongs to the caller of the function moves with the stack
     class c_moved_frame {
     public:
         c_moved_frame( ) = default;
@@ -64,10 +64,17 @@ namespace devmp::devirt::judge {
         [[nodiscard]] const std::vector< std::uint64_t >& distances( ) const noexcept { return m_all; }
 
     private:
-        /// @brief the distance of one part of the function's own frame
-        using part_t = std::optional< std::uint64_t > c_moved_frame::*;
+        /// @brief how far one frame has moved
+        struct distances_t {
+            std::vector< std::uint64_t >   m_seen{ }; ///< two at most, and only with memory of a variable size
+            std::optional< std::uint64_t > m_taken{ };
+            std::optional< std::uint64_t > m_rest{ };
+        };
 
-        /// @brief the part @p at belongs to, null if that is not clear
+        /// @brief the distance of one part of a frame with memory of a variable size
+        using part_t = std::optional< std::uint64_t > distances_t::*;
+
+        /// @brief the part @p at belongs to. null if that is not clear, or if its frame has no such memory
         [[nodiscard]] part_t part_of( binary::c_address at ) const;
 
         /// @brief the frame of another function during the call, or the home area of its arguments
@@ -80,16 +87,20 @@ namespace devmp::devirt::judge {
 
         [[nodiscard]] std::optional< inner_t > inner_with( binary::c_address at ) const;
 
+        /// @brief the memory of a variable size, null if it is not in the same frame as @p at
+        [[nodiscard]] const calling_input_t::taken_t* memory_with( const binary::c_address at ) const {
+            return m_memory && inner_with( m_memory->m_below ) == inner_with( at ) ? &*m_memory : nullptr;
+        }
+
         std::optional< calling_input_t::taken_t > m_memory{ };
         std::uint64_t                             m_stack_moved{ };
         std::vector< std::uint64_t >              m_possible{ };
         bool                                      m_gives_arguments{ }; ///< an address in the caller's part was seen
-        std::optional< std::uint64_t >            m_taken{ };
-        std::optional< std::uint64_t >            m_rest{ };
-        std::vector< std::uint64_t >              m_outer{ }; ///< of the function's own frame
-        std::map< inner_t, std::uint64_t >        m_inner{ };
-        std::vector< std::uint64_t >              m_all{ };
-        const seen_run_t::call_t*                 m_call{ };
+
+        /// by frame, null for the one of the function that runs
+        std::map< std::optional< inner_t >, distances_t > m_frames{ };
+        std::vector< std::uint64_t >                      m_all{ };
+        const seen_run_t::call_t*                         m_call{ };
     };
 
 } // namespace devmp::devirt::judge

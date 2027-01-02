@@ -16,6 +16,21 @@ namespace devmp::emulation {
     ///       runs in a virtual machine itself
     [[nodiscard]] std::array< std::uint32_t, 4 > machine_cpuid( std::uint32_t leaf, std::uint32_t subleaf );
 
+    /// @brief a processor of the other make, which has every feature that this one lacks and none that it has
+    [[nodiscard]] std::array< std::uint32_t, 4 > another_cpuid( std::uint32_t leaf, std::uint32_t subleaf );
+
+    /// @brief everything that code can know its computer by
+    struct computer_t {
+        processor_t   m_processor{ &machine_cpuid };
+        std::uint64_t m_clock{ 0x0000'1234'5678'0000 }; ///< the time stamp counter when a run begins
+        bool          m_other_windows{ };               ///< another build, with its heap somewhere else
+    };
+
+    /// @brief code that gives the same answers here does not depend on the computer
+    inline constexpr computer_t k_another_computer{ .m_processor     = &another_cpuid,
+                                                    .m_clock         = 0x0000'4321'8765'0000,
+                                                    .m_other_windows = true };
+
     /// @brief false if Unicorn refuses the hook
     [[nodiscard]] bool hook_cpuid( uc_struct* uc, processor_t processor );
 
@@ -25,6 +40,7 @@ namespace devmp::emulation {
     struct tsc_clock_t {
         const std::uint64_t* m_count{ };
         std::uint64_t        m_cycles{ };
+        std::uint64_t        m_start{ };
     };
 
     /// @param clock has to outlive the hook. not const, because Unicorn keeps it as a void*

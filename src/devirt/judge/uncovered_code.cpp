@@ -236,9 +236,7 @@ namespace devmp::devirt::judge {
         if ( !alone )
             return std::unexpected( alone.error( ) );
 
-        auto after{ emulation::c_program::load( alone->m_file ).and_then( [ & ]( const auto& loaded ) {
-            return loaded.with_headers_of( image );
-        } ) };
+        auto after{ image.reloaded( alone->m_file ) };
 
         if ( !after )
             return std::unexpected( std::format( "the file with its code does not load: {}", after.error( ) ) );

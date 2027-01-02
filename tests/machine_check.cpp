@@ -1,4 +1,5 @@
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -9,6 +10,7 @@
 #include <source_location>
 #include <span>
 #include <stdexcept>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -746,6 +748,37 @@ namespace devmp::tests {
             check( most_memory( ) - before < 3 * k_size );
         }
 
+        /// @brief many threads open machines, run them once and close them. this process once ended while they did
+        void closed_by_others( ) {
+            constexpr std::size_t k_threads{ 12 };
+            constexpr std::size_t k_machines{ 5000 };
+            constexpr std::array  k_sets_eax{ std::to_array< std::uint8_t >( { 0xB8, 7, 0, 0, 0 } ) };
+
+            std::atomic< std::size_t > right{ };
+
+            {
+                std::vector< std::jthread > threads{ };
+
+                for ( std::size_t i{ }; i < k_threads; ++i )
+                    threads.emplace_back( [ & ] {
+                        for ( std::size_t k{ }; k < k_machines; ++k ) {
+                            c_machine m{ };
+
+                            if ( !m.map( k_code, k_page, k_read | k_execute ) || !m.write( k_code, k_sets_eax ) )
+                                return;
+
+                            std::ignore = m.run(
+                                { .m_from = k_code, .m_until = k_code + k_sets_eax.size( ), .m_max_steps = 2 } );
+
+                            if ( m.reg( e_register::rax ) == 7 )
+                                ++right;
+                        }
+                    } );
+            }
+
+            check( right == k_threads * k_machines );
+        }
+
         /// @brief a hook handles a bad read, and the run goes on
         void gone_on_after( ) {
             for ( const auto mode : { e_mode::record, e_mode::count_instructions } ) {
@@ -857,7 +890,8 @@ namespace devmp::tests {
 
         void processor( ) {
             // mov eax, 6; mov ecx, 8; cpuid; ret
-            setup_t s{ { 0xB8, 6, 0, 0, 0, 0xB9, 8, 0, 0, 0, 0x0F, 0xA2, 0xC3 }, { .m_processor = &some_processor } };
+            setup_t s{ { 0xB8, 6, 0, 0, 0, 0xB9, 8, 0, 0, 0, 0x0F, 0xA2, 0xC3 },
+                       { .m_computer = { .m_processor = &some_processor } } };
             auto&   m{ s.m_machine };
 
             check( s.run( ).m_fault.m_kind == e_fault::none );
@@ -910,6 +944,7 @@ namespace devmp::tests {
         zeroes_are_free( );
         put_back( );
         processor( );
+        closed_by_others( );
         gone_on_after( );
         failed_at( );
 

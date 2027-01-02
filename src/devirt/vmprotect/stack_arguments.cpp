@@ -10,6 +10,7 @@
 #include "arch/registers.hpp"
 #include "arch/x64/instruction.hpp"
 #include "devirt/vmprotect/native_code.hpp"
+#include "devirt/vmprotect/sections.hpp"
 
 namespace devmp::devirt::vmprotect {
 
@@ -136,6 +137,10 @@ namespace devmp::devirt::vmprotect {
                 const auto next{ rva + i->m_length };
                 const auto to{ target_of( *i, next ) };
 
+                // a virtual function shows nothing here
+                if ( to && goes_into_vm( *i, *to ) )
+                    return false;
+
                 // a jump through a pointer with the stack as it was at the entry goes to another function, with the
                 // same arguments
                 if ( i->m_flow == e_control_flow::unconditional_branch && !to )
@@ -153,6 +158,14 @@ namespace devmp::devirt::vmprotect {
                 come_to( next, places );
 
                 return true;
+            }
+
+            /// @brief whether @p i goes into the VM by going to @p to. some do it by a call, and behind it is no code
+            [[nodiscard]] bool goes_into_vm( const instruction_t& i, const binary::c_rva to ) const {
+                return is_protector_code( m_image, to )
+                    || ( i.m_flow == e_control_flow::call
+                         && !may_be_function( m_image, to )
+                         && leads_to_vm( m_image, to ) );
             }
 
             /// @brief notes the argument that @p i accesses by its memory operand @p op. false if it takes the address

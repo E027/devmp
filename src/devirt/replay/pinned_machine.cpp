@@ -689,6 +689,9 @@ namespace devmp::devirt::replay {
     }
 
     id_t c_pinned_machine::run_load( const binary::c_address at, const std::uint8_t size ) {
+        if ( emulation::is_in_missing_function( at ) )
+            return m_arena.unknown( size );
+
         const auto* const access{ access_at( at, size, false ) };
 
         if ( access == nullptr )

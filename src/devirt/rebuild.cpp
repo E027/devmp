@@ -9,12 +9,14 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "arch/registers.hpp"
 #include "arch/x64/decoder.hpp"
 #include "arch/x64/encoder.hpp"
 #include "binary/bytes.hpp"
@@ -172,6 +174,22 @@ namespace devmp::devirt {
                 // one function that can go back to its original body is enough to keep the VM
                 const auto wipe{ m_vm != nullptr && std::ranges::none_of( m_functions, &replacement_t::m_can_refuse ) };
 
+                if ( wipe )
+                    m_erased.push_back( m_vm );
+
+                if ( const auto* const loader{ m_image.loader( ) }; wipe && loader != nullptr ) {
+                    m_erased.push_back( m_image.section_at( m_image.entry( ) ) );
+
+                    for ( const auto& [ which, table ] : loader->m_tables )
+                        if ( const auto r{ m_edit.set_directory( which, table ) }; !r )
+                            return std::unexpected( r.error( ) );
+                }
+
+                if ( !wipe )
+                    for ( const auto& hidden : m_image.hidden_references( ) )
+                        if ( const auto r{ m_edit.write( hidden.m_rva, hidden.m_bytes ) }; !r )
+                            return std::unexpected( r.error( ) );
+
                 for ( const auto& f : m_functions )
                     if ( const auto r{ place( f, wipe ) }; !r )
                         return std::unexpected( r.error( ) );
@@ -189,7 +207,13 @@ namespace devmp::devirt {
                 if ( !table )
                     return std::unexpected( table.error( ) );
 
-                m_out.m_vm_wiped  = wipe && wipe_vm( );
+                if ( const auto imports{ write_imports( wipe ) }; !imports )
+                    return std::unexpected( imports.error( ) );
+
+                for ( const auto* const s : m_erased )
+                    if ( const auto erased{ erase( *s ) }; s == m_vm )
+                        m_out.m_vm_wiped = erased;
+
                 m_out.m_code_size = *table
                                       ? static_cast< std::size_t >( ( *table )->m_rva + ( *table )->m_size - m_new )
                                       : size;
@@ -199,15 +223,16 @@ namespace devmp::devirt {
             }
 
         private:
-            const emulation::c_program&           m_image;
-            std::span< const replacement_t >      m_functions;
-            const binary::pe::section_t*          m_vm; ///< the section to erase, null if the VM stays
-            binary::pe::c_editor                  m_edit;
-            binary::c_rva                         m_new; ///< address of the new section
-            std::vector< std::uint8_t >           m_code{ };
-            std::vector< binary::pe::function_t > m_unwind{ };         ///< entries for the new code, sorted
-            bool                                  m_table_replaced{ }; ///< the exception table is in the new section
-            rebuilt_t                             m_out{ };
+            const emulation::c_program&                 m_image;
+            std::span< const replacement_t >            m_functions;
+            const binary::pe::section_t*                m_vm; ///< the section to erase, null if the VM stays
+            binary::pe::c_editor                        m_edit;
+            std::vector< const binary::pe::section_t* > m_erased{ }; ///< that of the VM and that of its loader
+            std::set< binary::c_rva >                   m_slots{ };  ///< of the imports that the new code uses
+            binary::c_rva                               m_new;       ///< address of the new section
+            std::vector< std::uint8_t >                 m_code{ };
+            std::vector< binary::pe::function_t >       m_unwind{ }; ///< entries for the new code, sorted
+            rebuilt_t                                   m_out{ };
 
             /// @brief aligns the next block of the new code to 16 bytes and returns its offset
             std::size_t start_block( ) {
@@ -263,9 +288,13 @@ namespace devmp::devirt {
                 for ( const auto& u : f.m_code.m_unwind )
                     m_unwind.push_back( { placed + u.m_begin, placed + u.m_end, placed + u.m_data } );
 
-                for ( const auto r : f.m_code.references_to( codegen::k_image ) )
+                for ( const auto r : f.m_code.references_to( codegen::k_image ) ) {
                     if ( !refer( f.m_code, r, block, { } ) )
                         return std::unexpected( std::format( "{:#x}: the image is out of its reach", f.m_rva ) );
+
+                    if ( const auto to{ f.m_code.addend( r ) }; std::in_range< std::uint32_t >( to ) )
+                        m_slots.emplace( static_cast< std::uint32_t >( to ) );
+                }
 
                 if ( const auto t{ bind_tables( f, block, placed, filters ) }; !t )
                     return std::unexpected( t.error( ) );
@@ -361,7 +390,7 @@ namespace devmp::devirt {
                 const auto  at{ file.offset_of( table.m_rva, table.m_size ) };
                 const auto  stays{ [ & ]( const binary::c_rva rva ) {
                     const auto* const s{ m_image.section_at( rva ) };
-                    return s != nullptr && !( wipe && m_vm->contains( rva ) );
+                    return s != nullptr && !std::ranges::contains( m_erased, s );
                 } };
                 const auto  moved{ wipe && table.m_size != 0 && at && !stays( table.m_rva ) };
 
@@ -409,25 +438,74 @@ namespace devmp::devirt {
 
                 entries.append_range( m_unwind );
 
-                m_table_replaced = true;
-
                 return m_edit.replace_exception_table( entries );
             }
 
-            /// @brief names something in @p s that the loader reads, none if there is nothing
-            [[nodiscard]] std::optional< std::string > needed( const binary::pe::section_t& s ) const {
-                const auto& file{ m_edit.original( ) };
+            /// @brief writes the table for the imports that the protector had hidden, if it had
+            /// @param alone the protector's loader is left out, which would fill some of the slots itself
+            std::expected< void, std::string > write_imports( const bool alone ) {
+                const auto* const loader{ m_image.loader( ) };
 
-                if ( s.contains( file.entry( ) ) )
-                    return "the entry point";
+                if ( loader == nullptr )
+                    return { };
 
-                for ( std::size_t d{ }; d < file.directories( ); ++d ) {
-                    // the signature has no address in the image, and an exception table written anew is somewhere else
-                    if ( d == std::to_underlying( binary::pe::e_directory::signature )
-                         || ( d == std::to_underlying( binary::pe::e_directory::exceptions ) && m_table_replaced ) )
+                std::vector< binary::pe::import_t >      imports{ };
+                std::optional< binary::pe::directory_t > constant{ }; ///< the part that windows has to make writable
+
+                m_slots.insert_range( loader->m_slots );
+
+                for ( const auto at : m_slots ) {
+                    const auto* const import{ m_image.import_for( at ) };
+
+                    if ( import == nullptr )
                         continue;
 
-                    if ( const auto t{ file.directory( d ) }; t.m_size != 0 && s.contains( t.m_rva ) )
+                    if ( !m_image.section_at( at )->writable( ) ) {
+                        if ( !alone )
+                            continue;
+
+                        constant = constant.value_or( { .m_rva = at } );
+
+                        constant->m_size = static_cast< std::uint32_t >( at - constant->m_rva + arch::k_word );
+                    }
+
+                    imports.push_back( *import );
+                }
+
+                m_out.m_log.info( "import table: {} functions", imports.size( ) );
+
+                if ( const auto written{ m_edit.write_imports( imports, !alone ) }; !written )
+                    return written;
+
+                // there was one slot for everything the new code might need
+                if ( const auto& last{ m_edit.original( ).sections( ).back( ) };
+                     !imports.empty( ) && last.contains( imports.back( ).m_slot_rva ) )
+                    m_edit.shorten_last_section( imports.back( ).m_slot_rva + arch::k_word );
+
+                if ( !alone )
+                    return { };
+
+                m_edit.set_entry( loader->m_entry );
+
+                return m_edit.set_directory( binary::pe::e_directory::slots, constant.value_or( { } ) );
+            }
+
+            /// @brief names something in @p s that windows reads, none if there is nothing. the load configuration does
+            ///        not count
+            [[nodiscard]] std::optional< std::string > needed( const binary::pe::section_t& s ) const {
+                using enum binary::pe::e_directory;
+
+                if ( s.contains( m_edit.entry( ) ) )
+                    return "the entry point";
+
+                for ( std::size_t d{ }; d < m_edit.original( ).directories( ); ++d ) {
+                    const auto which{ static_cast< binary::pe::e_directory >( d ) };
+
+                    // the signature has no address in the image
+                    if ( which == signature || which == load_config )
+                        continue;
+
+                    if ( const auto t{ m_edit.directory( which ) }; t.m_size != 0 && s.contains( t.m_rva ) )
                         return std::format( "data directory {}", d );
                 }
 
@@ -455,32 +533,35 @@ namespace devmp::devirt {
                 return { };
             }
 
-            /// @brief erases the section of the VM, except for the guard tables in it. false if all of it has to stay
-            bool wipe_vm( ) {
-                if ( const auto what{ needed( *m_vm ) } ) {
-                    m_out.m_log.info( "section {} stays: it holds {}", m_vm->m_name, *what );
+            /// @brief erases @p s, except for the load configuration and the guard tables in it. false if all of it has
+            ///        to stay
+            bool erase( const binary::pe::section_t& s ) {
+                if ( const auto what{ needed( s ) } ) {
+                    m_out.m_log.info( "section {} stays: it holds {}", s.m_name, *what );
                     return false;
                 }
 
-                const auto end{ m_vm->m_rva + m_vm->m_raw_size };
-                auto       tables{ binary::pe::guard_tables( m_edit.original( ) ) };
+                const auto end{ s.m_rva + s.m_raw_size };
+                auto       kept{ binary::pe::guard_tables( m_edit.original( ) ) };
 
-                std::erase_if( tables, [ & ]( const binary::pe::directory_t& t ) {
-                    return !m_vm->contains( t.m_rva, t.m_size ) || t.m_rva + t.m_size > end;
+                kept.push_back( m_edit.directory( binary::pe::e_directory::load_config ) );
+
+                std::erase_if( kept, [ & ]( const binary::pe::directory_t& t ) {
+                    return !s.contains( t.m_rva, t.m_size ) || t.m_rva + t.m_size > end;
                 } );
-                std::ranges::sort( tables, { }, &binary::pe::directory_t::m_rva );
+                std::ranges::sort( kept, { }, &binary::pe::directory_t::m_rva );
 
-                tables.emplace_back( end, 0U );
+                kept.emplace_back( end, 0U );
 
-                auto          from{ m_vm->m_rva };
+                auto          from{ s.m_rva };
                 std::uint32_t erased{ };
 
-                for ( const auto& t : tables ) {
+                for ( const auto& t : kept ) {
                     if ( t.m_rva > from ) {
                         const auto size{ static_cast< std::uint32_t >( t.m_rva - from ) };
 
                         if ( !m_edit.fill( from, size, k_int3 ) ) {
-                            m_out.m_log.info( "section {} stays: the file does not hold all of it", m_vm->m_name );
+                            m_out.m_log.info( "section {} stays: the file does not hold all of it", s.m_name );
                             return false;
                         }
 
@@ -491,8 +572,8 @@ namespace devmp::devirt {
                 }
 
                 m_out.m_log.info(
-                    "section {} wiped: {} bytes, {} stay for control flow guard", m_vm->m_name, erased,
-                    m_vm->m_raw_size - erased );
+                    "section {} wiped: {} bytes, {} stay for control flow guard", s.m_name, erased,
+                    s.m_raw_size - erased );
 
                 return true;
             }

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "binary/address.hpp"
 #include "diagnostics/journal.hpp"
 #include "emulation/program.hpp"
+#include "emulation/windows/process.hpp"
 
 namespace devmp::emulation::windows {
 
@@ -16,6 +18,10 @@ namespace devmp::emulation::windows {
         /// basic blocks. a file with everything turned on (ultra, four VMs, complexity 100) takes about 840 million
         std::uint64_t                  m_max_steps{ 2'000'000'000 };
         std::optional< binary::c_rva > m_stop_rva{ }; ///< the original entry point if it is known, the run ends there
+
+        /// its path, which decides what DLLs it gets
+        std::filesystem::path m_program{ };
+        computer_t            m_computer{ };
     };
 
     /// @brief the image after its loader has run

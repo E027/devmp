@@ -102,6 +102,9 @@ namespace devmp::devirt::recovery::blocks {
         /// @brief puts part @p k of a join into @p s: its value, or a variable with everything known about it
         void put_part( state_t& s, std::size_t k, const part_t& p );
 
+        /// @brief whether @p v is the size of the memory that @p state has taken
+        [[nodiscard]] bool is_taken( symbolic::id_t v, const state_t& state );
+
         /// @brief absorb for part @p k of @p block
         [[nodiscard]] std::optional< e_news > absorb_part( block_t& block, std::size_t k, const state_t& state );
 

@@ -572,11 +572,11 @@ namespace devmp::devirt::judge {
                 to += pointer->m_value - given->m_was;
 
                 if ( const binary::c_address local{ pointer->m_value }; c_emulator::in_stack( local ) ) {
-                    // the address of an argument is no way to the frame below it
-                    if ( is_of_caller( local ) && !is_of_caller( to ) )
-                        return true;
-
                     const auto end{ frame_end( seen.m_calls[ given->m_call ], local ) };
+
+                    // the address of an argument is no way to the frame below it
+                    if ( local > end && to < end + k_word )
+                        return true;
 
                     if ( local < end
                          && c_emulator::in_stack( to )

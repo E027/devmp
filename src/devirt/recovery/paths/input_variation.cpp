@@ -98,7 +98,7 @@ namespace devmp::devirt::recovery {
             return s != nullptr
                 && s->variable( )
                 && s->contains( *rva, a.m_size )
-                && !image.finds_thread_variables( a.m_address, a.m_size );
+                && !image.is_set_by_system( a.m_address, a.m_size );
         } };
 
         for ( const auto& a : accesses )

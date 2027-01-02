@@ -1,6 +1,7 @@
 #include "image.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <format>
 #include <iterator>
@@ -24,7 +25,34 @@ namespace devmp::binary::pe {
         constexpr std::size_t k_max_imports{ 0x10000 };
         constexpr std::size_t k_max_exports{ 0x10000 };
 
+        constexpr char k_by_ordinal{ '#' }; ///< begins the name of a function that is known by its number
+
+        [[nodiscard]] std::string name_of( const std::uint64_t ordinal ) {
+            return std::format( "{}{}", k_by_ordinal, ordinal );
+        }
+
+        /// @brief the number in @p name, none if it is a real name
+        [[nodiscard]] std::optional< std::uint32_t > ordinal_in( const std::string_view name ) {
+            std::uint32_t out{ };
+
+            const auto* const end{ name.data( ) + name.size( ) };
+
+            return name.starts_with( k_by_ordinal )
+                        && std::from_chars( name.data( ) + 1, end, out ).ptr == end
+                        && name.size( ) > 1
+                     ? std::optional{ out }
+                     : std::nullopt;
+        }
+
     } // namespace
+
+    std::optional< std::uint16_t > import_t::ordinal( ) const {
+        const auto number{ ordinal_in( m_name ) };
+
+        return number && std::in_range< std::uint16_t >( *number )
+                 ? std::optional{ static_cast< std::uint16_t >( *number ) }
+                 : std::nullopt;
+    }
 
     c_image c_image::map( const c_file& file ) {
         const std::span< const std::uint8_t > bytes{ file.bytes( ) };
@@ -105,7 +133,7 @@ namespace devmp::binary::pe {
 
             // by ordinal or by name
             const auto name{ ( *entry >> 63 ) != 0
-                                 ? std::optional{ std::format( "#{}", *entry & 0xFFFF ) }
+                                 ? std::optional{ name_of( *entry & 0xFFFF ) }
                                  : name_at( c_rva{ static_cast< std::uint32_t >( *entry ) }, k_hint ) };
 
             if ( !name )
@@ -146,27 +174,23 @@ namespace devmp::binary::pe {
         return out;
     }
 
-    std::optional< c_rva > c_image::exported( const std::uint32_t index ) const {
+    std::optional< std::uint32_t > c_image::exported( const std::uint32_t index ) const {
         const auto exports{ read_directory< pe_export_directory_t >( m_exports ) };
 
-        if ( !exports )
-            return std::nullopt;
-
-        const auto ordinal{ read_entry< std::uint16_t >( c_rva{ exports->m_name_ordinals }, index ) };
-
-        return ordinal ? exported_as( *ordinal ) : std::nullopt;
+        return exports ? read_entry< std::uint16_t >( c_rva{ exports->m_name_ordinals }, index ) : std::nullopt;
     }
 
-    std::optional< c_rva > c_image::exported_as( const std::uint32_t ordinal ) const {
+    std::optional< c_rva > c_image::exported_as( const std::uint32_t index ) const {
         const auto exports{ read_directory< pe_export_directory_t >( m_exports ) };
 
-        if ( !exports || ordinal >= exports->m_function_count )
+        if ( !exports || index >= exports->m_function_count )
             return std::nullopt;
 
-        const auto rva{ read_entry< c_rva >( c_rva{ exports->m_functions }, ordinal ) };
+        const auto rva{ read_entry< c_rva >( c_rva{ exports->m_functions }, index ) };
 
-        // an address inside the export directory is the text of a forwarder, not code
-        if ( !rva || ( *rva >= m_exports.m_rva && *rva - m_exports.m_rva < m_exports.m_size ) )
+        // a zero is a number that no function has, and an address inside the export directory is the text of a
+        // forwarder
+        if ( !rva || *rva == c_rva{ } || ( *rva >= m_exports.m_rva && *rva - m_exports.m_rva < m_exports.m_size ) )
             return std::nullopt;
 
         return rva;
@@ -182,7 +206,7 @@ namespace devmp::binary::pe {
         const auto count{ std::min< std::size_t >( exports->m_function_count, k_max_exports ) };
 
         for ( std::uint32_t i{ }; i < count; ++i )
-            if ( const auto at{ exported_as( i ) }; at && *at != c_rva{ } )
+            if ( const auto at{ exported_as( i ) } )
                 out.push_back( *at );
 
         return out;
@@ -224,16 +248,32 @@ namespace devmp::binary::pe {
         if ( !exports )
             return out;
 
-        const auto count{ std::min< std::size_t >( exports->m_name_count, k_max_exports ) };
+        const auto          names{ std::min< std::size_t >( exports->m_name_count, k_max_exports ) };
+        const auto          functions{ std::min< std::size_t >( exports->m_function_count, k_max_exports ) };
+        std::vector< bool > has_name( functions );
 
-        for ( std::uint32_t i{ }; i < count; ++i ) {
+        for ( std::uint32_t i{ }; i < names; ++i ) {
             const auto at{ read_entry< c_rva >( c_rva{ exports->m_names }, i ) };
+            const auto index{ exported( i ) };
             auto       name{ at ? name_at( *at ) : std::nullopt };
 
-            if ( !name )
+            if ( !name || !index )
                 break;
 
-            out.push_back( { std::move( *name ), exported( i ) } );
+            if ( *index < functions )
+                has_name[ *index ] = true;
+
+            out.push_back( { std::move( *name ), exports->m_ordinal_base + *index, exported_as( *index ) } );
+        }
+
+        for ( std::uint32_t i{ }; i < functions; ++i ) {
+            // a zero is a number that no function has
+            if ( has_name[ i ] || read_entry< std::uint32_t >( c_rva{ exports->m_functions }, i ).value_or( 0 ) == 0 )
+                continue;
+
+            const auto ordinal{ exports->m_ordinal_base + i };
+
+            out.push_back( { name_of( ordinal ), ordinal, exported_as( i ) } );
         }
 
         return out;
@@ -244,6 +284,9 @@ namespace devmp::binary::pe {
 
         if ( !exports )
             return std::nullopt;
+
+        if ( const auto ordinal{ ordinal_in( name ) } )
+            return exported_as( *ordinal - exports->m_ordinal_base );
 
         // one after another: the names of a rebuilt directory need not be sorted
         for ( std::uint32_t i{ }; i < exports->m_name_count; ++i ) {
@@ -257,7 +300,7 @@ namespace devmp::binary::pe {
             if ( rest.size( ) > name.size( )
                  && std::memcmp( rest.data( ), name.data( ), name.size( ) ) == 0
                  && rest[ name.size( ) ] == 0 )
-                return exported( i );
+                return exported( i ).and_then( [ & ]( const auto index ) { return exported_as( index ); } );
         }
 
         return std::nullopt;
@@ -454,6 +497,12 @@ namespace devmp::binary::pe {
 
         // registers saved without a prologue were saved by the function before it came here
         return head && !head->is_chained( ) && ( head->m_codes == 0 || head->m_prologue_size != 0 );
+    }
+
+    void c_image::make_constant( const c_rva rva ) noexcept {
+        for ( auto& s : m_sections )
+            if ( s.contains( rva ) )
+                s.m_characteristics &= ~k_write;
     }
 
     std::expected< void, error_t > c_image::set_memory( std::vector< std::uint8_t > mapped ) {

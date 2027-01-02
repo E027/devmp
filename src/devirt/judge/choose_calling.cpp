@@ -280,6 +280,11 @@ namespace devmp::devirt::judge {
                     return std::unexpected(
                         std::format( "it is not known what an exception does that comes to {:#x}", *place ) );
 
+                // blocks that were joined have been looked at already, and what they call keeps its handlers
+                if ( m_lifted == nullptr )
+                    if ( const auto place{ handling_part( m_image, m_out.m_runs ) } )
+                        return std::unexpected( std::format( "a part of it, with {:#x}, handles exceptions", *place ) );
+
                 if ( m_lifted != nullptr && m_lifted->m_unwinder )
                     add_throws( );
 

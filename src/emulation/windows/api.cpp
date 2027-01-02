@@ -143,7 +143,7 @@ namespace devmp::emulation::windows {
 
             const auto key{ module_key( *text ) };
 
-            if ( !p.has_module( key ) && ( c.m_name.starts_with( "GetModuleHandle" ) || !system_dll( key ) ) )
+            if ( !p.has_module( key ) && ( c.m_name.starts_with( "GetModuleHandle" ) || !p.dll( key ) ) )
                 return answer_t{ 0, std::format( "\"{}\": not loaded", *text ) };
 
             return answer_t{ p.module_handle( *text ), std::format( "\"{}\"", *text ) };

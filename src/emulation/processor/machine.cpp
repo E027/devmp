@@ -12,6 +12,7 @@
 #include "arch/calling_convention.hpp"
 #include "arch/registers.hpp"
 #include "arch/x64/decoder.hpp"
+#include "emulation/processor/code_memory.hpp"
 #include "emulation/processor/machine_state.hpp"
 
 namespace devmp::emulation {
@@ -481,6 +482,9 @@ namespace devmp::emulation {
     c_machine::c_machine( const machine_options_t& options ) : m_state{ std::make_unique< state_t >( ) } {
         auto&      s{ *m_state };
         uc_engine* opened{ };
+
+        commit_code_memory( );
+
         check( uc_open( UC_ARCH_X86, UC_MODE_64, &opened ), "open" );
         s.m_uc.reset( opened );
         s.m_options = options;
@@ -499,9 +503,9 @@ namespace devmp::emulation {
         s.add_hook( UC_HOOK_MEM_UNMAPPED, as_hook( &on_unmapped ) );
         s.add_hook( UC_HOOK_INTR, as_hook( &on_interrupt_hook ) );
 
-        s.m_clock = { &s.m_count, options.m_cycles_per_step };
+        s.m_clock = { &s.m_count, options.m_cycles_per_step, options.m_computer.m_clock };
 
-        if ( !hook_cpuid( opened, options.m_processor ) || !hook_rdtsc( opened, &s.m_clock ) )
+        if ( !hook_cpuid( opened, options.m_computer.m_processor ) || !hook_rdtsc( opened, &s.m_clock ) )
             throw std::runtime_error( "unicorn: add cpuid or rdtsc hook" );
     }
 

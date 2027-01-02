@@ -1,6 +1,6 @@
 cmake_minimum_required( VERSION 3.25 )
 
-project( devmp VERSION 0.2.1 LANGUAGES C CXX ASM_MASM )
+project( devmp VERSION 0.3.0 LANGUAGES C CXX ASM_MASM )
 
 if( NOT CMAKE_GENERATOR MATCHES "Multi-Config" )
     message( FATAL_ERROR "Use the presets: cmake --preset msvc or clang (Ninja Multi-Config)." )
@@ -70,6 +70,8 @@ target_link_libraries( devmp_instruction PRIVATE Zydis devmp_warnings )
 
 add_library( devmp_pe STATIC
     src/binary/windows/exception.hpp
+    src/binary/windows/dll_search.cpp
+    src/binary/windows/dll_search.hpp
     src/binary/windows/image_check.cpp
     src/binary/windows/image_check.hpp
     src/binary/windows/pe.hpp
@@ -98,6 +100,8 @@ target_compile_features( devmp_pe PUBLIC cxx_std_23 )
 target_include_directories( devmp_pe PUBLIC src )
 target_link_libraries( devmp_pe PRIVATE devmp_warnings )
 add_library( devmp_emulation STATIC
+    src/emulation/processor/code_memory.cpp
+    src/emulation/processor/code_memory.hpp
     src/emulation/processor/fault.hpp
     src/emulation/processor/host_instructions.cpp
     src/emulation/processor/host_processor.cpp
@@ -244,6 +248,8 @@ target_sources( devmp_core PRIVATE
     src/devirt/vmprotect/fault_frame.cpp
     src/devirt/vmprotect/fault_frame.hpp
     src/devirt/vmprotect/handlers.cpp
+    src/devirt/vmprotect/import_references.cpp
+    src/devirt/vmprotect/import_references.hpp
     src/devirt/vmprotect/kept_registers.cpp
     src/devirt/vmprotect/kept_registers.hpp
     src/devirt/vmprotect/left_code.cpp
@@ -485,6 +491,10 @@ target_sources( devmp_core PRIVATE
     src/devirt/program.hpp
     src/devirt/rebuild.cpp
     src/devirt/rebuild.hpp
+    src/devirt/own_tables.cpp
+    src/devirt/own_tables.hpp
+    src/devirt/restored_imports.cpp
+    src/devirt/restored_imports.hpp
     src/devirt/rebuilt_comparison.cpp
     src/devirt/rebuilt_comparison.hpp
 )

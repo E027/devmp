@@ -87,6 +87,11 @@ namespace devmp::devirt::replay {
         if ( const auto* const own{ image.thread_memory( ) } )
             m_ranges.emplace_back( own->m_address, own->m_address + own->m_bytes.size( ) );
 
+        // an imported name can be a variable of the DLL
+        m_ranges.emplace_back(
+            emulation::k_import_stubs,
+            emulation::k_import_stubs + image.imports( ).size( ) * emulation::k_import_stride );
+
         for ( std::size_t i{ }; i < m_entry.size( ); ++i )
             m_entry[ i ] = m_arena.symbol( model::xmm_name( i / 2, i % 2 ), k_word );
 

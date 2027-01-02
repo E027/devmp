@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <span>
@@ -27,6 +28,7 @@ namespace devmp::devirt {
 
         /// false for a part of the VM, or for code that cannot run on its own, such as main
         bool        m_callable{ true };
+        bool        m_listed{ }; ///< the exception table has it, unlike most pieces of the protector
         std::size_t m_code_size{ };
         std::size_t m_judged{ };  ///< calls compared with the protected function
         std::size_t m_unknown{ }; ///< calls that only the protected function answers
@@ -48,17 +50,21 @@ namespace devmp::devirt {
         bool                         m_partial{ };
         std::vector< binary::c_rva > m_only{ }; ///< if not empty, only these functions are replaced
         std::vector< binary::c_rva > m_skip{ }; ///< these are not replaced
+
+        /// the path of the program, which decides what DLLs the loader of a protector gets
+        std::filesystem::path m_program{ };
     };
 
     struct result_t {
         std::vector< std::uint8_t >      m_file{ };
         std::vector< function_report_t > m_functions{ };
         std::vector< binary::c_rva >     m_still_virtual{ }; ///< places from which the program still enters the VM
-        bool                             m_vm_seen{ };  ///< a VM has been seen running. nothing is erased otherwise
-        bool                             m_vm_kept{ };  ///< the VM stays because a new function can go back to it
-        bool                             m_vm_wiped{ }; ///< see rebuilt_t::m_vm_wiped
-        std::size_t                      m_compared{ }; ///< number of calls that were repeated in the rebuilt file
-        diagnostics::c_journal           m_log{ };      ///< of the rebuild: which sections were erased, or why not
+        bool                             m_vm_seen{ };    ///< a VM has been seen running. nothing is erased otherwise
+        bool                             m_vm_kept{ };    ///< the VM stays because a new function can go back to it
+        bool                             m_vm_wiped{ };   ///< see rebuilt_t::m_vm_wiped
+        std::size_t                      m_compared{ };   ///< number of calls that were repeated in the rebuilt file
+        std::size_t                      m_references{ }; ///< to imports the protector had hidden, now ordinary ones
+        diagnostics::c_journal           m_log{ };        ///< of the rebuild: which sections were erased, or why not
     };
 
     /// @brief the functions of @p found that @p options does not exclude

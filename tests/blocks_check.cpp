@@ -1592,8 +1592,8 @@ namespace devmp::tests {
             expect_true( "with the zeroes behind them", own->m_bytes.size( ) == 0x18 && own->m_bytes[ 4 ] == 0x22 );
             expect_true( "whose of the thread's they are", own->m_index == 3 );
             expect_true(
-                "which one is no input", image->finds_thread_variables( k_base + k_thread_index, 4 )
-                                             && !image->finds_thread_variables( k_base + k_thread_index + 4, 4 ) );
+                "which one is no input", image->is_set_by_system( k_base + k_thread_index, 4 )
+                                             && !image->is_set_by_system( k_base + k_thread_index + 4, 4 ) );
 
             emulation::c_emulator emulator{ *image, emulation::e_call_mode::record };
 
@@ -1793,6 +1793,17 @@ namespace devmp::tests {
 
             expect_equal( "memory taken from the stack: native", taken.m_why, "" );
             expect_equal( "one store into it", std::to_string( taken.m_stores ), "1" );
+
+            // test edx, edx; je over; mov eax, edx; and eax, 0FF0h; add rax, 20h; call helper: another size on one way
+            constexpr std::size_t k_before{ 26 }; // the code it is put behind
+            bytes_t               other_size( k_before );
+
+            plain( other_size, { 0x85, 0xD2, 0x74, 0x10, 0x8B, 0xC2, 0x25, 0xF0, 0x0F, 0, 0, 0x48, 0x83, 0xC0, 0x20 } );
+            to( other_size, { 0xE8 }, k_helper );
+
+            other_size.erase( other_size.begin( ), other_size.begin( ) + k_before );
+
+            expect_equal( "one of two sizes: native", taking( k_probe, other_size ).m_why, "" );
 
             // mov [ rsp - 8 ], rdx: where the memory is to be
             const auto below{ taking( k_probe, { 0x48, 0x89, 0x54, 0x24, 0xF8 } ) };

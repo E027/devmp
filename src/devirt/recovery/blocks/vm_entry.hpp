@@ -12,6 +12,7 @@
 #include "arch/registers.hpp"
 #include "arch/x64/registers.hpp"
 #include "binary/address.hpp"
+#include "devirt/model/effects.hpp"
 #include "devirt/recovery/blocks/machine.hpp"
 #include "devirt/recovery/blocks/places.hpp"
 #include "devirt/vmprotect/discover.hpp"
@@ -23,7 +24,9 @@ namespace devmp::devirt::recovery::blocks {
 
     /// @brief the state in which the bytecode of a function begins, and how a call from inside of the VM compares to it
     /// @note the code that enters the VM puts all registers on the stack, above the data of the VM. to call the
-    ///       function from inside, the VM does the same and goes to the beginning of its bytecode again
+    ///       function from inside, the VM does the same and goes to the beginning of its bytecode again. in a program
+    ///       with a loader the bytecode first looks whether it is still on the same computer. a call from inside leaves
+    ///       that out, so there the beginning is what comes after it
     class c_vm_entry {
     public:
         /// @brief what a path brings to that beginning
@@ -74,11 +77,6 @@ namespace devmp::devirt::recovery::blocks {
         /// @brief whether some byte of @p word holds something from before the bytecode that matters
         [[nodiscard]] bool holds_something( binary::c_address word ) const;
 
-        [[nodiscard]] std::optional< binary::c_address > in_stack( symbolic::id_t e ) const;
-
-        /// @brief the highest address in the stack that a register has at the beginning: the one closest to the caller
-        [[nodiscard]] std::optional< binary::c_address > highest_in_stack( ) const;
-
         /// @brief where @p now differs in the flags and in the stack below the registers, which begin at @p from. there
         ///        are the leftovers of the code that enters the VM, and the data of the VM
         /// @param by how much higher all this is in @p now
@@ -99,13 +97,17 @@ namespace devmp::devirt::recovery::blocks {
         std::size_t m_base{ arch::k_rsp };
     };
 
-    /// @brief the native code before the bytecode of a function
+    /// @brief whether all of @p effects may come from the VM looking at its computer: it finds that through the data
+    ///        that windows keeps for the thread
+    [[nodiscard]] bool only_looks( std::span< const model::effect_t > effects );
+
+    /// @brief the way of a function to its beginning in the VM, see c_vm_entry
     struct path_to_vm_t {
-        state_t                          m_state{ };  ///< where the bytecode begins
-        std::vector< binary::c_address > m_passed{ }; ///< all instructions before that, except for the first one
+        state_t                          m_state{ };  ///< at the beginning
+        std::vector< binary::c_address > m_passed{ }; ///< the native code before the VM without its first instruction
     };
 
-    /// @brief follows the function at @p function until its bytecode begins. none if there is no bytecode, or more than
+    /// @brief follows the function at @p function until it begins in the VM. none if it has no bytecode, or more than
     ///        one way to it
     [[nodiscard]] std::optional< path_to_vm_t > path_to_vm( c_static_machine& machine, binary::c_address function );
 

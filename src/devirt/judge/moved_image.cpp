@@ -38,7 +38,7 @@ namespace devmp::devirt::judge {
 
     const emulation::c_program* moved( const emulation::c_program& image ) {
         const auto out{ image.facts( ).get< moved_program_t >(
-            [ &image ] { return moved_program_t{ image.moved_by( k_moved_by ) }; } ) };
+            [ &image ] { return moved_program_t{ image.elsewhere( k_moved_by ) }; } ) };
 
         return out->m_program ? &*out->m_program : nullptr;
     }
@@ -54,20 +54,22 @@ namespace devmp::devirt::judge {
         diagnostics::c_journal&              log ) {
         const auto  begun{ std::chrono::steady_clock::now( ) };
         const auto* old_there{ moved( image ) };
-        const auto  new_there{ after.moved_by( k_moved_by ) };
+        const auto  new_there{ after.elsewhere( k_moved_by ) };
 
         if ( old_there == nullptr || !new_there || runs.empty( ) )
             return { };
 
+        // 0 if only the computer is another one
+        const auto distance{ old_there->base( ) - image.base( ) };
         const auto entries{
-            recovery::blocks::moved( known[ runs.front( ) ].m_input.m_given.m_inner_entries, *old_there, k_moved_by ) };
+            recovery::blocks::moved( known[ runs.front( ) ].m_input.m_given.m_inner_entries, *old_there, distance ) };
 
         std::vector< calling_input_t > inputs{ };
 
         for ( const auto i : runs ) {
             auto& input{ inputs.emplace_back( known[ i ].m_input ) };
 
-            input.m_given                 = recovery::moved( std::move( input.m_given ), image, k_moved_by );
+            input.m_given                 = recovery::moved( std::move( input.m_given ), image, distance );
             input.m_given.m_inner_entries = entries;
             input.m_of                    = i;
         }
@@ -76,7 +78,7 @@ namespace devmp::devirt::judge {
             std::vector< emulation::c_program > out{ };
 
             for ( const auto& program : shown( ) )
-                if ( auto there{ program.moved_by( k_moved_by ) } )
+                if ( auto there{ program.elsewhere( k_moved_by ) } )
                     out.push_back( *std::move( there ) );
 
             return out;
@@ -101,7 +103,8 @@ namespace devmp::devirt::judge {
 
             run.m_seen.m_kept &= kept;
 
-            for_each_value( run.m_seen, leave_out_distance );
+            if ( distance != 0 )
+                for_each_value( run.m_seen, leave_out_distance );
         }
 
         auto differs{ difference_in_what_is_read(

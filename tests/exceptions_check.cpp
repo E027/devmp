@@ -1859,6 +1859,32 @@ namespace devmp::tests {
                 ends_through( { emulation::lent_function( 0 ), two_blocks } ) == 0 );
         }
 
+        /// @brief which functions around a call may become a part of another one without their handlers
+        void check_handling_part( ) {
+            const auto                 image{ emulation::c_program::load( catching( k_of_a_local ) ) };
+            devirt::judge::known_run_t run{ };
+
+            if ( !image )
+                return;
+
+            const auto no_block{ image->address_of( binary::c_rva{ k_vm_code + 4 } ) };
+            const auto two_blocks{ image->address_of( binary::c_rva{ k_vm_code + k_after_call } ) };
+
+            const auto found{ [ & ]( std::vector< binary::c_address > callers ) {
+                run.m_seen.m_calls.assign( 1, { .m_callers = std::move( callers ) } );
+
+                return devirt::judge::handling_part( *image, std::span{ &run, 1 } );
+            } };
+
+            expect_true( "no part has a handler", !found( { no_block, no_block } ) );
+            expect_true( "one has", found( { no_block, two_blocks, no_block } ) == two_blocks );
+            expect_true( "only the function itself has", !found( { no_block, two_blocks } ) );
+            expect_true(
+                "a part that is no code of the program",
+                found( { emulation::lent_function( 0 ), no_block } ) == emulation::lent_function( 0 ) );
+            expect_true( "the callers are not known", !found( { } ) );
+        }
+
         /// @brief the same out of what a noexcept function calls: one end, the program's
         void check_throws_in_noexcept( ) {
             auto file{ destroying( k_of_a_local ) };
@@ -1981,6 +2007,7 @@ namespace devmp::tests {
         check_whose_handler( );
         check_no_place( );
         check_throws( );
+        check_handling_part( );
         check_throws_in_noexcept( );
         check_through_another( );
         check_never_destroyed( );

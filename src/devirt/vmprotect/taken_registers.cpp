@@ -284,11 +284,9 @@ namespace devmp::devirt::vmprotect {
             std::int64_t  m_pushed{ };   ///< bytes on the stack since the beginning
         };
 
-        /// @brief a call of a real function. the way into the VM has calls into the middle of functions
+        /// @brief a call of a real function, not of a piece on the way into the VM
         [[nodiscard]] bool is_call( const instruction_t& i, const std::optional< binary::c_rva > to ) const {
-            const auto function{ to ? m_image.function_begin( *to ) : std::nullopt };
-
-            return i.m_flow == e_control_flow::call && ( !function || *function == *to );
+            return i.m_flow == e_control_flow::call && ( !to || may_be_function( m_image, *to ) );
         }
 
         void step( const place_t& place ) {
@@ -298,7 +296,10 @@ namespace devmp::devirt::vmprotect {
                 return;
 
             const auto next{ place.m_at + i->m_length };
-            const auto to{ target_of( *i, next ) };
+            const auto direct{ target_of( *i, next ) };
+
+            // what calls through a register goes by way of such a pointer if the compiler checks the targets of calls
+            const auto to{ direct ? direct : target_through_pointer( m_image, *i, next ) };
             const auto calls{ is_call( *i, to ) };
 
             // of the program's own functions it is found out later whether they leave rax alone

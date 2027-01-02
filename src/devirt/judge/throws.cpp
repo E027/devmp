@@ -154,6 +154,24 @@ namespace devmp::devirt::judge {
         return std::nullopt;
     }
 
+    std::optional< binary::c_address > handling_part(
+        const emulation::c_program& image, const std::span< const known_run_t > runs ) {
+        std::set< binary::c_address > places{ };
+
+        for ( const auto& run : runs )
+            for ( const auto& call : run.m_seen.m_calls )
+                if ( !call.m_callers.empty( ) )
+                    places.insert( call.m_callers.begin( ), call.m_callers.end( ) - 1 );
+
+        const auto at{ std::ranges::find_if( places, [ &image ]( const auto place ) {
+            const auto passage{ vmprotect::passage_at( image, place, binary::e_exception::thrown ) };
+
+            return !passage || !passage->does_nothing( );
+        } ) };
+
+        return at != places.end( ) ? std::optional{ *at } : std::nullopt;
+    }
+
     std::vector< calling_input_t > with_throws(
         const emulation::c_program& image, const std::span< const known_run_t > runs ) {
         c_throws out{ image };

@@ -384,7 +384,7 @@ namespace devmp::devirt::judge {
         const auto* const elsewhere{ moved( trial.m_image ) };
 
         c_moved_trial there{ trial, elsewhere != nullptr ? *elsewhere : trial.m_image,
-                             elsewhere != nullptr ? k_moved_by : 0 };
+                             elsewhere != nullptr ? elsewhere->base( ) - trial.m_image.base( ) : 0 };
 
         const auto& objects{ trial.m_analysis.m_objects };
 

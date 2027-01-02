@@ -13,6 +13,7 @@
 #include "calling_functions.hpp"
 #include "check.hpp"
 #include "devirt/judge/calling.hpp"
+#include "devirt/judge/moved_frame.hpp"
 #include "devirt/recovery/paths/read_run.hpp"
 #include "devirt/replay/heads.hpp"
 #include "devirt/vmprotect/discover.hpp"
@@ -589,17 +590,19 @@ namespace devmp::tests {
             expect_true( "where one that came back had its own", by_last( inner, { } ) );
 
             // what is given is the address of an argument, 50h past the variable
-            const auto from_arguments{ [ & ]( const std::int64_t further, const std::size_t size ) {
+            const auto from_arguments{ [ & ](
+                                           const std::int64_t further, const std::size_t size,
+                                           const binary::c_address home   = emulation::c_emulator::k_home,
+                                           const frames_t&         frames = { } ) {
                 constexpr std::uint64_t k_was{ 0x5000 };
 
                 devirt::judge::calling_input_t input{ };
                 devirt::judge::seen_run_t      seen{ };
 
-                const auto home{ emulation::c_emulator::k_home };
-
                 input.m_calls.resize( 1 );
                 seen.m_calls.resize( 1 );
                 seen.m_calls.front( ).m_arguments = { { .m_value = home.value( ) } };
+                seen.m_calls.front( ).m_frames    = frames;
 
                 input.m_given.m_answers.resize( 1 );
                 input.m_given.m_answers.front( ).m_writes.push_back(
@@ -613,6 +616,73 @@ namespace devmp::tests {
             expect_true( "in the arguments", !from_arguments( 0x28, 8 ) );
             expect_true( "from them into the frame", from_arguments( -0x40, 8 ) );
             expect_true( "from them over the return address", from_arguments( -8, 8 ) );
+
+            // the same where they are the arguments of a function called inside the VM
+            expect_true( "in the arguments of that", !from_arguments( 0x28, k_word, saved, inner ) );
+            expect_true( "from them into its frame", from_arguments( -0x40, k_word, saved, inner ) );
+            expect_true( "from them over its return address", from_arguments( -8, k_word, saved, inner ) );
+        }
+
+        /// @brief memory of a variable size has a distance of its own, and only the frame that it is in has two
+        void check_memory_in_frames( ) {
+            using devirt::judge::c_moved_frame;
+
+            constexpr auto k_inner_end{ emulation::c_emulator::k_entry_rsp - 0x200U };
+            constexpr auto k_in_inner{ k_inner_end - 0x100U };
+            constexpr auto k_in_outer{ emulation::c_emulator::k_entry_rsp - 0x100U };
+
+            devirt::judge::seen_run_t::call_t call{ };
+
+            call.m_frames = { { .m_end = k_inner_end } };
+
+            const auto with_memory{ [ &call ]( const binary::c_address at ) {
+                c_moved_frame out{ devirt::judge::calling_input_t::taken_t{ .m_below = at, .m_passed = 0x20 }, 0, { } };
+
+                out.look_at( &call );
+
+                return out;
+            } };
+            const auto fits{ []( c_moved_frame& in, const binary::c_address at, const std::uint64_t by ) {
+                return in.fits( at.value( ), at.value( ) + by );
+            } };
+
+            for ( const auto& [ memory, other ] :
+                  { std::pair{ k_in_inner, k_in_outer }, std::pair{ k_in_outer, k_in_inner } } ) {
+                auto frames{ with_memory( memory ) };
+
+                expect_true( "the memory", fits( frames, memory, 0x10 ) );
+                expect_true( "the rest of that frame", fits( frames, memory + 0x80, 0x30 ) );
+                expect_true( "which is as far everywhere", !fits( frames, memory + 0x90, 0x10 ) );
+                expect_true( "the other frame", fits( frames, other, 0x50 ) );
+                expect_true( "has no second distance", !fits( frames, other + 0x80, 0x70 ) );
+                expect_true(
+                    "what was called may know a word of it",
+                    !frames.is_unowned( { .m_at = other + 8, .m_fixed = true } ) );
+                expect_true(
+                    "each is known by its place",
+                    frames.distances_of( memory + 8 ) == std::vector< std::uint64_t >{ 0x10 }
+                        && frames.distances_of( memory + 0x88 ) == std::vector< std::uint64_t >{ 0x30 }
+                        && frames.distances_of( other + 8 ) == std::vector< std::uint64_t >{ 0x50 } );
+            }
+        }
+
+        /// @brief a return address that was put on the stack in two halves is no variable that the function gives away
+        void check_half_return_address( ) {
+            const auto stores{ []( const std::uint8_t upper_half ) {
+                // sub rsp, 48h; mov dword ptr [ rsp + 30h ], lower half; mov dword ptr [ rsp + 34h ], upper half;
+                // lea rcx, [ rsp + 20h ]; call [ slot 0 ]; add rsp, 48h; ret
+                bytes_t code{ 0x48, 0x83, 0xEC, 0x48,       0xC7, 0x44, 0x24, 0x30, 0,    0,    0,    0,   0xC7,
+                              0x44, 0x24, 0x34, upper_half, 0,    0,    0,    0x48, 0x8D, 0x4C, 0x24, 0x20 };
+
+                put( code, 8, static_cast< std::uint32_t >( ( k_base + k_caller + 5U ).value( ) ) );
+                to( code, { 0xFF, 0x15 }, k_slots );
+                plain( code, { 0x48, 0x83, 0xC4, 0x48, 0xC3 } );
+
+                return tried( code ).m_stores;
+            } };
+
+            expect_equal( "a return address in halves", std::to_string( stores( 1 ) ), "0" );
+            expect_true( "two other numbers", stores( 2 ) != 0 );
         }
 
         /// @brief the frame of another function on the stack is as far as it is by itself, and the home of its
@@ -984,6 +1054,8 @@ namespace devmp::tests {
         check_used_return_address( );
         check_writes_elsewhere( );
         check_whose_frame( );
+        check_memory_in_frames( );
+        check_half_return_address( );
         check_frame_of_another( );
         check_home_given_away( );
         check_last_argument( );

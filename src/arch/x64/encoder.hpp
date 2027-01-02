@@ -17,8 +17,9 @@ namespace devmp::arch::x64 {
     inline constexpr std::uint8_t k_ret{ 0xC3 };
     inline constexpr std::uint8_t k_int3{ 0xCC };
     inline constexpr std::uint8_t k_hlt{ 0xF4 };
-    inline constexpr std::uint8_t k_call{ 0xE8 }; ///< rel32
-    inline constexpr std::uint8_t k_jump{ 0xE9 }; ///< rel32
+    inline constexpr std::uint8_t k_call{ 0xE8 };  ///< rel32
+    inline constexpr std::uint8_t k_jump{ 0xE9 };  ///< rel32
+    inline constexpr std::uint8_t k_rex_w{ 0x48 }; ///< the prefix for 64-bit operands
 
     /// @brief size of call rel32 and jmp rel32
     inline constexpr std::uint32_t k_branch_size{ 1 + sizeof( binary::distance_t ) };
@@ -33,6 +34,21 @@ namespace devmp::arch::x64 {
     ///        if @p target is out of reach
     [[nodiscard]] std::optional< std::array< std::uint8_t, k_push_address_size > > push_address(
         binary::c_rva at, binary::c_rva target );
+
+    inline constexpr std::uint32_t k_branch_through_size{ 6 };
+    inline constexpr std::uint32_t k_load_through_size{ 7 };
+
+    /// @brief call [ rip + x ], placed at @p at, x leading to @p slot. none if it is out of reach
+    [[nodiscard]] std::optional< std::array< std::uint8_t, k_branch_through_size > > call_through(
+        binary::c_rva at, binary::c_rva slot );
+
+    /// @brief jmp [ rip + x ]
+    [[nodiscard]] std::optional< std::array< std::uint8_t, k_branch_through_size > > jump_through(
+        binary::c_rva at, binary::c_rva slot );
+
+    /// @brief mov @p to, [ rip + x ]
+    [[nodiscard]] std::optional< std::array< std::uint8_t, k_load_through_size > > load_through(
+        binary::c_rva at, e_gpr to, binary::c_rva slot );
 
     /// @brief whether linkers and compilers pad functions with @p byte
     [[nodiscard]] constexpr bool is_filler( const std::uint8_t byte ) noexcept {

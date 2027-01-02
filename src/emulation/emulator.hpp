@@ -702,7 +702,9 @@ namespace devmp::emulation {
             std::map< binary::c_address, std::vector< saved_register_t > > m_inner_open{ };
         };
 
-        std::vector< std::uint8_t > m_thread_block{ }; ///< mapped into the machine, so it has to go after it
+        // mapped into the machine, so they have to go after it
+        std::vector< std::uint8_t > m_thread_block{ };
+        std::vector< std::uint8_t > m_import_stubs{ };
 
         c_machine   m_machine;
         run_state_t m_run{ };

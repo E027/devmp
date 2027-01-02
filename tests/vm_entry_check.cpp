@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <initializer_list>
 #include <optional>
 #include <set>
@@ -12,6 +13,8 @@
 
 #include "arch/registers.hpp"
 #include "binary/address.hpp"
+#include "binary/windows/shared_data.hpp"
+#include "binary/windows/thread_block.hpp"
 #include "built_function.hpp"
 #include "check.hpp"
 #include "devirt/recovery/blocks/machine.hpp"
@@ -19,6 +22,8 @@
 #include "devirt/recovery/blocks/vm_entry.hpp"
 #include "devirt/vmprotect/discover.hpp"
 #include "emulation/emulator.hpp"
+#include "emulation/processor/layout.hpp"
+#include "emulation/processor/processor.hpp"
 #include "emulation/program.hpp"
 #include "recovered_code.hpp"
 #include "symbolic/expr/expr.hpp"
@@ -339,7 +344,7 @@ namespace devmp::tests {
             put( file, k_first_bytecode, k_from_code );
 
             const auto image{ emulation::c_program::load( file ) };
-            const auto there{ image ? image->moved_by( k_distance ) : std::nullopt };
+            const auto there{ image ? image->elsewhere( k_distance ) : std::nullopt };
 
             expect_true( "a program that may be moved", there.has_value( ) );
 
@@ -468,6 +473,123 @@ namespace devmp::tests {
             expect_true( "of one of two", begins( alike, { k_function.value( ), k_piece } ) == 0 );
         }
 
+        constexpr std::uint32_t k_third_handler{ k_vm_code + 0x400 };
+
+        constexpr std::uint32_t k_build{ 19'045 };
+
+        /// @brief what the loader of a program has left: the build of windows, as the PEB and the shared page have it
+        [[nodiscard]] emulation::loader_t loader( ) {
+            constexpr binary::c_address k_peb{ 0x7FF0'2000'0000 };
+
+            emulation::process_region_t thread{ emulation::layout::k_teb, bytes_t( 0x100 ) };
+            emulation::process_region_t process{ k_peb, bytes_t( 0x200 ) };
+            emulation::process_region_t shared{ binary::windows::k_shared_data,
+                                                bytes_t( binary::windows::k_shared_data_size ) };
+
+            put( thread.m_bytes, binary::windows::k_teb_peb, k_peb );
+            put( process.m_bytes, binary::windows::k_peb_build, static_cast< std::uint16_t >( k_build ) );
+            put( shared.m_bytes, binary::windows::k_shared_data_build, k_build );
+
+            return { .m_entry = k_function, .m_process = { thread, process, shared } };
+        }
+
+        /// @brief where the function begins if its first handler is @p looks, which goes on to the next one: the
+        ///        handler and its bytecode
+        /// @param further where the bytecode of that one is
+        /// @param has_loader the program has one, as with protected imports
+        [[nodiscard]] std::string begun(
+            const bytes_t& looks, const std::uint32_t further, const bool has_loader = true ) {
+            const auto goes_on{ []( const std::uint32_t at, bytes_t code, const std::uint32_t bytecode ) {
+                to_from( at, code, { 0x48, 0x8B, 0x05 }, bytecode ); // mov rax, [ bytecode ]
+                plain( code, { 0xFF, 0xE0 } );                       // jmp rax
+
+                return code;
+            } };
+
+            auto file{ two_in_vm(
+                goes_on( k_first_handler, looks, further ), goes_on( k_second_handler, { }, further + k_word ) ) };
+
+            put( file, further, ( k_base + k_second_handler ).value( ) );
+            put( file, further + k_word, ( k_base + k_third_handler ).value( ) );
+            std::ranges::copy( k_doubles, file.begin( ) + k_third_handler );
+
+            const auto program{ emulation::c_program::load( file ) };
+
+            if ( !program )
+                return program.error( );
+
+            const auto image{ has_loader ? program->with_loader( loader( ), program->imports( ), { } ) : program };
+
+            if ( !image )
+                return image.error( );
+
+            symbolic::c_arena arena{ };
+            c_static_machine  machine{ arena, *image, nullptr, { } };
+            const auto        path{ devirt::recovery::blocks::path_to_vm( machine, k_base + k_function.value( ) ) };
+
+            return path ? std::format( "{:#x} {:#x}", path->m_state.m_rip - k_base, path->m_state.m_bytecode - k_base )
+                        : "nowhere";
+        }
+
+        /// @brief in a program with a loader a function looks at its computer first, and begins after that
+        void check_begins_later( ) {
+            constexpr std::uint32_t k_far{ k_first_bytecode + 0x40 };
+
+            const bytes_t looks{ 0x65, 0x48, 0x8B, 0x0C, 0x25, 0x60, 0, 0, 0 }; // mov rcx, gs:[ 60h ]
+            const bytes_t reads{ 0x48, 0x8B, 0x0D, 0xF9, 0xCD, 0xFF, 0xFF };    // mov rcx, [ a variable ]
+            const bytes_t forgets{ 0x48, 0xC7, 0x45, 0x10, 0, 0, 0, 0 };        // mov qword ptr [ rbp + 10h ], 0
+            const bytes_t goes_down{ 0x48, 0x83, 0xED, 0x08 };                  // sub rbp, 8
+            const bytes_t clears{ 0x48, 0xC7, 0x45, 0x20, 0, 0, 0, 0 };         // the same where r11 is
+            const bytes_t drops_number{ 0x0F, 0x57, 0xC0 };                     // xorps xmm0, xmm0
+
+            // mov rcx, [ rbp + 68h ]; mov cx, 1234h; mov [ rbp + 20h ], rcx: most of rdx
+            const bytes_t partly{ 0x48, 0x8B, 0x4D, 0x68, 0x66, 0xB9, 0x34, 0x12, 0x48, 0x89, 0x4D, 0x20 };
+
+            // mov rcx, [ rbp + 68h ]; sub rcx, [ rbp + 38h ]; mov [ rbp + 20h ], rcx: rdx - r8 where r11 is
+            const bytes_t     compares{ 0x48, 0x8B, 0x4D, 0x68, 0x48, 0x2B, 0x4D, 0x38, 0x48, 0x89, 0x4D, 0x20 };
+            const std::string first{ std::format( "{:#x} {:#x}", k_first_handler, k_first_bytecode ) };
+            const std::string second{ std::format( "{:#x} {:#x}", k_second_handler, k_far ) };
+
+            expect_equal( "behind the look", begun( looks, k_far ), second );
+            expect_equal( "a program without a loader", begun( looks, k_far, false ), first );
+            expect_equal( "still the same bytecode", begun( looks, k_first_bytecode + k_word ), first );
+            expect_equal( "the program itself has done something", begun( reads, k_far ), first );
+            expect_equal( "a register of the caller is gone", begun( forgets, k_far ), first );
+            expect_equal( "the registers are not where they were", begun( goes_down, k_far ), first );
+            expect_equal( "one that calls may change is gone", begun( clears, k_far ), second );
+            expect_equal( "a number it was given is gone", begun( drops_number, k_far ), first );
+            expect_equal( "the arguments are compared already", begun( compares, k_far ), first );
+            expect_equal( "one is written over in part", begun( partly, k_far ), second );
+
+            // @p code, and on if the flags say equal: else ret
+            const auto if_equal{ []( bytes_t code, const std::uint32_t number ) {
+                code.resize( code.size( ) + sizeof( number ) );
+
+                put( code, code.size( ) - sizeof( number ), number );
+                plain( code, { 0x74, 0x01, 0xC3 } );
+
+                return code;
+            } };
+
+            // mov rcx, gs:[ 60h ]; movzx ecx, word ptr [ rcx + 120h ]; cmp ecx, number
+            const bytes_t build{ 0x65, 0x48, 0x8B, 0x0C, 0x25, 0x60, 0, 0,    0,
+                                 0x0F, 0xB7, 0x89, 0x20, 0x01, 0,    0, 0x81, 0xF9 };
+            // mov ecx, [ the same in the shared page ]; cmp ecx, number
+            const bytes_t shared_build{ 0x8B, 0x0C, 0x25, 0x60, 0x02, 0xFE, 0x7F, 0x81, 0xF9 };
+            // mov ecx, [ the ticks there ]; cmp ecx, number
+            const bytes_t ticks{ 0x8B, 0x0C, 0x25, 0x20, 0x03, 0xFE, 0x7F, 0x81, 0xF9 };
+            // mov eax, 1; xor ecx, ecx; cpuid; cmp eax, number
+            const bytes_t processor{ 0xB8, 0x01, 0, 0, 0, 0x33, 0xC9, 0x0F, 0xA2, 0x3D };
+
+            const auto model{ emulation::computer_t{ }.m_processor( 1, 0 )[ 0 ] };
+
+            expect_equal( "the build of windows is known", begun( if_equal( build, k_build ), k_far ), second );
+            expect_equal( "it is no other", begun( if_equal( build, k_build + 1 ), k_far ), first );
+            expect_equal( "in the shared page too", begun( if_equal( shared_build, k_build ), k_far ), second );
+            expect_equal( "the time there is not", begun( if_equal( ticks, 0 ), k_far ), first );
+            expect_equal( "the processor is known", begun( if_equal( processor, model ), k_far ), second );
+        }
+
         /// @brief a piece of the protector's that was taken for a function: on no way there is a place of the program
         ///        where that would come back to
         void check_piece( ) {
@@ -542,6 +664,7 @@ namespace devmp::tests {
         check_from_two_places( );
         check_called_directly( );
         check_begins( );
+        check_begins_later( );
         check_piece( );
         check_left_behind_call( );
 

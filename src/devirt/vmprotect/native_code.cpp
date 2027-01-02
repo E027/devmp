@@ -183,6 +183,21 @@ namespace devmp::devirt::vmprotect {
         return is_direct ? place_named_by( i, next ) : std::nullopt;
     }
 
+    std::optional< binary::c_rva > target_through_pointer(
+        const emulation::c_program& image, const instruction_t& i, const binary::c_rva next ) {
+        const auto is_such{ i.m_flow != e_control_flow::none && i.m_operands[ 0 ].m_kind == e_operand_kind::memory };
+        const auto pointer{ is_such ? place_named_by( i, next ) : std::nullopt };
+
+        const auto* const s{ pointer ? image.section_at( *pointer ) : nullptr };
+
+        if ( s == nullptr || !s->constant( ) )
+            return std::nullopt;
+
+        const auto to{ image.rva_of( binary::c_address{ image.read< std::uint64_t >( *pointer ).value_or( 0 ) } ) };
+
+        return to && is_program_code( image, *to ) ? to : std::nullopt;
+    }
+
     binary::c_rva end_of_unlisted( const emulation::c_program& image, const binary::c_rva begin ) {
         const auto* const s{ image.section_at( begin ) };
 
@@ -310,6 +325,10 @@ namespace devmp::devirt::vmprotect {
         const auto to{ target_of( *i, returns_to ) };
 
         return to && image.is_code( *to ) ? to : std::nullopt;
+    }
+
+    bool may_be_function( const emulation::c_program& image, const binary::c_rva to ) {
+        return image.function_begin( to ).value_or( to ) == to;
     }
 
     bool leads_to_vm( const emulation::c_program& image, const binary::c_rva at ) {
