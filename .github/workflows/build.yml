@@ -8,7 +8,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: w1lliam1338/devmp
-          ref: 9d46b6ecca3883f2149110dfabe2bbd00a87a7fc   # version 0.2.0
+          ref: 8a80abe8e8e9e175462eb1c6d0be559c0a671876   # version 0.3.0
           submodules: recursive
 
       - name: Configure and build
